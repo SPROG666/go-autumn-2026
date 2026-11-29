@@ -1,15 +1,21 @@
 package positions_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -17,14 +23,16 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
+	"github.com/SPROG666/go-autumn-2026/internal/gateway/push"
 	"github.com/SPROG666/go-autumn-2026/internal/worker/positions"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
 
 const (
-	resultSuccess = "success"
-	resultError   = "error"
+	resultSuccess           = "success"
+	resultError             = "error"
+	resultCancelledInFlight = "cancelled_in_flight"
 )
 
 type manualTicker struct {
@@ -218,28 +226,109 @@ func TestShutdownDeadlineCancelsInFlightAndQueued(t *testing.T) {
 	}
 }
 
-func TestCancelInFlightDoesNotCountQueuedCancellation(t *testing.T) {
+func TestPositionCancelsInFlightRequestWithOwnResult(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    func(context.Context) error
+		result string
+	}{
+		{name: "context cancellation", err: context.Context.Err, result: resultCancelledInFlight},
+		{name: "cancellation cause", err: context.Cause, result: resultCancelledInFlight},
+		{name: "independent failure", err: func(context.Context) error { return errors.New("connection reset") }, result: resultError},
+		{name: "independent timeout", err: func(context.Context) error { return context.DeadlineExceeded }, result: resultError},
+		{name: "already accepted", err: func(context.Context) error { return nil }, result: resultSuccess},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t, 1, 1)
+			var logs bytes.Buffer
+			recorder := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			t.Cleanup(func() {
+				if err := provider.Shutdown(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			f.pool = positions.New(positions.Config{Workers: 1, QueueSize: 1, StaleAfter: time.Minute, RequestTimeout: time.Minute},
+				f.repo, f.push, f.ticker, f.observer, slog.New(slog.NewJSONHandler(&logs, nil)), provider.Tracer("test"))
+			value := stale()
+			started := make(chan context.Context, 1)
+			release := make(chan struct{})
+			f.push.EXPECT().RequestPosition(gomock.Any(), value).DoAndReturn(func(ctx context.Context, _ position.StaleTrip) error {
+				started <- ctx
+				<-ctx.Done()
+				<-release
+				if err := test.err(ctx); err != nil {
+					return fmt.Errorf("transport: %w", err)
+				}
+				return nil
+			})
+			f.start(t, context.Background())
+			f.tick(t, []position.StaleTrip{value}, "queued")
+			requestCtx := receive(t, started)
+			f.pool.Cancel(value.ID)
+			f.pool.Cancel(value.ID)
+			if !errors.Is(requestCtx.Err(), context.Canceled) {
+				close(release)
+				t.Fatal("in-flight request was not cancelled")
+			}
+			f.tick(t, []position.StaleTrip{value}, "duplicate")
+			close(release)
+			if got := receive(t, f.requests); got != test.result {
+				t.Fatalf("result=%s want=%s", got, test.result)
+			}
+			if err := f.pool.Stop(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.requests) != 0 {
+				t.Fatal("cancellation counted more than once")
+			}
+			wantError := test.result == resultError
+			if strings.Contains(logs.String(), "position request failed") != wantError {
+				t.Fatal("wrong failure log", logs.String())
+			}
+			var taskSpan sdktrace.ReadOnlySpan
+			for _, span := range recorder.Ended() {
+				if span.Name() == "positions.request" {
+					taskSpan = span
+				}
+			}
+			if taskSpan == nil || (taskSpan.Status().Code == codes.Error) != wantError || (len(taskSpan.Events()) > 0) != wantError {
+				t.Fatal("wrong task span error status or events", taskSpan)
+			}
+		})
+	}
+}
+
+func TestPositionCancelsHTTPCall(t *testing.T) {
 	f := newFixture(t, 1, 1)
-	value := stale()
-	started := make(chan struct{})
-	f.push.EXPECT().RequestPosition(gomock.Any(), value).DoAndReturn(func(ctx context.Context, _ position.StaleTrip) error {
+	started, disconnected := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
 		close(started)
-		<-ctx.Done()
-		return ctx.Err()
-	})
+		<-r.Context().Done()
+		close(disconnected)
+	}))
+	t.Cleanup(server.Close)
+	provider := noop.NewTracerProvider()
+	gateway, err := push.New(server.URL, time.Minute, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gateway.Close)
+	f.pool = positions.New(positions.Config{Workers: 1, QueueSize: 1, StaleAfter: time.Minute, RequestTimeout: time.Minute},
+		f.repo, gateway, f.ticker, f.observer, slog.New(slog.NewJSONHandler(io.Discard, nil)), provider.Tracer("test"))
+	value := stale()
 	f.start(t, context.Background())
 	f.tick(t, []position.StaleTrip{value}, "queued")
 	receive(t, started)
 	f.pool.Cancel(value.ID)
-	if got := receive(t, f.requests); got != resultError {
+	if got := receive(t, f.requests); got != resultCancelledInFlight {
 		t.Fatal(got)
 	}
-	if err := f.pool.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.requests) != 0 {
-		t.Fatal("in-flight cancellation counted as queued cancellation")
-	}
+	receive(t, disconnected)
 }
 
 func TestTaskSpanLinksToScan(t *testing.T) {

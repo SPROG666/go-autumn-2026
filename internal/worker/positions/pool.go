@@ -2,6 +2,7 @@ package positions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -24,8 +25,10 @@ type Config struct {
 type task struct {
 	trip   position.StaleTrip
 	source trace.SpanContext
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 }
+
+var errPositionReceived = errors.New("position received")
 
 type Pool struct {
 	cfg       Config
@@ -152,9 +155,10 @@ func (p *Pool) Cancel(id uuid.UUID) {
 	defer p.mu.Unlock()
 	if item, exists := p.pending[id]; exists {
 		if item.cancel != nil {
-			item.cancel()
+			item.cancel(errPositionReceived)
+		} else {
+			delete(p.pending, id)
 		}
-		delete(p.pending, id)
 	}
 }
 
@@ -166,12 +170,14 @@ func (p *Pool) process(ctx context.Context, item *task) {
 		p.mu.Unlock()
 		return
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, p.cfg.RequestTimeout)
-	item.cancel = cancel
+	requestCtx, cancelTimeout := context.WithTimeout(ctx, p.cfg.RequestTimeout)
+	requestCtx, cancelRequest := context.WithCancelCause(requestCtx)
+	item.cancel = cancelRequest
 	p.active++
 	p.observer.Active(ctx, p.active)
 	p.mu.Unlock()
-	defer cancel()
+	defer cancelTimeout()
+	defer cancelRequest(nil)
 	defer func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -182,6 +188,9 @@ func (p *Pool) process(ctx context.Context, item *task) {
 		p.observer.Active(ctx, p.active)
 	}()
 	if requestCtx.Err() != nil {
+		if errors.Is(context.Cause(requestCtx), errPositionReceived) {
+			p.observer.Cancelled(ctx)
+		}
 		return
 	}
 	options := []trace.SpanStartOption{trace.WithNewRoot()}
@@ -193,10 +202,16 @@ func (p *Pool) process(ctx context.Context, item *task) {
 	started := time.Now()
 	result := "success"
 	if err := p.push.RequestPosition(requestCtx, item.trip); err != nil {
-		result = "error"
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "push_error")
-		p.logger.WarnContext(requestCtx, "position request failed", "trip_id", item.trip.ID, "error", err)
+		if errors.Is(context.Cause(requestCtx), errPositionReceived) &&
+			(errors.Is(err, context.Canceled) || errors.Is(err, errPositionReceived)) {
+			result = "cancelled_in_flight"
+			p.logger.InfoContext(requestCtx, "position request cancelled after position received", "trip_id", item.trip.ID)
+		} else {
+			result = "error"
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "push_error")
+			p.logger.WarnContext(requestCtx, "position request failed", "trip_id", item.trip.ID, "error", err)
+		}
 	}
 	p.observer.Requested(requestCtx, result, time.Since(started))
 }

@@ -34,6 +34,7 @@ func TestPositionMetrics(t *testing.T) {
 	observer.Active(ctx, 0)
 	observer.Requested(ctx, "success", 100*time.Millisecond)
 	observer.Requested(ctx, "error", time.Second)
+	observer.Requested(ctx, "cancelled_in_flight", 50*time.Millisecond)
 	observer.Cancelled(ctx)
 	var data metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &data); err != nil {
@@ -62,7 +63,7 @@ func TestPositionMetrics(t *testing.T) {
 	}
 	for name, results := range map[string][]string{
 		"tripgo.stale_checks":      {"queued", "duplicate", "dropped"},
-		"tripgo.position_requests": {"success", "error", "cancelled"},
+		"tripgo.position_requests": {"success", "error", "cancelled", "cancelled_in_flight"},
 	} {
 		sum := metrics[name].Data.(metricdata.Sum[int64])
 		if len(sum.DataPoints) != len(results) {
@@ -86,7 +87,13 @@ func TestPositionMetrics(t *testing.T) {
 		}
 	}
 	histogram := metrics["tripgo.position_requests.duration"].Data.(metricdata.Histogram[float64])
-	if len(histogram.DataPoints) != 2 || metrics["tripgo.position_requests.duration"].Unit != "s" {
+	if len(histogram.DataPoints) != 3 || metrics["tripgo.position_requests.duration"].Unit != "s" {
 		t.Fatal("duration histogram", histogram)
+	}
+	for _, point := range histogram.DataPoints {
+		result, ok := point.Attributes.Value("result")
+		if !ok || result.AsString() == "cancelled" || point.Count != 1 {
+			t.Fatal("unexpected HTTP duration sample", point)
+		}
 	}
 }
