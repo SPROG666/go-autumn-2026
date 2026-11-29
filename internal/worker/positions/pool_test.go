@@ -22,6 +22,11 @@ import (
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
 
+const (
+	resultSuccess = "success"
+	resultError   = "error"
+)
+
 type manualTicker struct {
 	ticks   chan time.Time
 	stopped chan struct{}
@@ -51,6 +56,7 @@ func newFixture(t *testing.T, workers, size int) *fixture {
 	f.observer.EXPECT().Active(gomock.Any(), gomock.Any()).AnyTimes()
 	f.observer.EXPECT().Check(gomock.Any(), gomock.Any()).Do(func(_ context.Context, result string) { f.checks <- result }).AnyTimes()
 	f.observer.EXPECT().Requested(gomock.Any(), gomock.Any(), gomock.Any()).Do(func(_ context.Context, result string, _ time.Duration) { f.requests <- result }).AnyTimes()
+	f.observer.EXPECT().Cancelled(gomock.Any()).Do(func(context.Context) { f.requests <- "cancelled" }).AnyTimes()
 	f.pool = positions.New(positions.Config{Workers: workers, QueueSize: size, StaleAfter: time.Minute, RequestTimeout: time.Minute},
 		f.repo, f.push, f.ticker, f.observer, slog.New(slog.NewJSONHandler(io.Discard, nil)), noop.NewTracerProvider().Tracer("test"))
 	return f
@@ -108,18 +114,25 @@ func TestDuplicateCancelAndOverflow(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	f.observer.EXPECT().Dropped(gomock.Any())
 	f.start(t, context.Background())
 	f.tick(t, []position.StaleTrip{a}, "queued")
 	receive(t, started)
 	f.tick(t, []position.StaleTrip{a, b, b, c}, "duplicate", "queued", "duplicate", "dropped")
 	f.pool.Cancel(b.ID)
+	f.pool.Cancel(b.ID)
+	f.pool.Cancel(c.ID)
 	close(release)
-	if got := receive(t, f.requests); got != "success" {
+	if got := receive(t, f.requests); got != resultSuccess {
 		t.Fatal(got)
 	}
 	if err := f.pool.Stop(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if got := receive(t, f.requests); got != "cancelled" {
+		t.Fatal(got)
+	}
+	if len(f.requests) != 0 {
+		t.Fatal("overflow or repeated cancellation counted as a request")
 	}
 	receive(t, f.ticker.stopped)
 	// No expectation for b: processing a canceled channel entry must not push.
@@ -170,7 +183,7 @@ func TestFixedWorkersDrainAndRecoverAfterError(t *testing.T) {
 	}
 	errorsSeen := 0
 	for range trips {
-		if receive(t, f.requests) == "error" {
+		if receive(t, f.requests) == resultError {
 			errorsSeen++
 		}
 	}
@@ -196,6 +209,36 @@ func TestShutdownDeadlineCancelsInFlightAndQueued(t *testing.T) {
 	cancel()
 	if err := f.pool.Stop(deadline); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Stop=%v", err)
+	}
+	if got := receive(t, f.requests); got != resultError {
+		t.Fatal(got)
+	}
+	if len(f.requests) != 0 {
+		t.Fatal("shutdown counted as cancellation by a received position")
+	}
+}
+
+func TestCancelInFlightDoesNotCountQueuedCancellation(t *testing.T) {
+	f := newFixture(t, 1, 1)
+	value := stale()
+	started := make(chan struct{})
+	f.push.EXPECT().RequestPosition(gomock.Any(), value).DoAndReturn(func(ctx context.Context, _ position.StaleTrip) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	f.start(t, context.Background())
+	f.tick(t, []position.StaleTrip{value}, "queued")
+	receive(t, started)
+	f.pool.Cancel(value.ID)
+	if got := receive(t, f.requests); got != resultError {
+		t.Fatal(got)
+	}
+	if err := f.pool.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.requests) != 0 {
+		t.Fatal("in-flight cancellation counted as queued cancellation")
 	}
 }
 
@@ -259,8 +302,11 @@ func TestCanceledOldTokenCannotRemoveReplacement(t *testing.T) {
 	if err := f.pool.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	receive(t, f.requests)
-	receive(t, f.requests)
+	for _, want := range []string{resultSuccess, "cancelled", resultSuccess} {
+		if got := receive(t, f.requests); got != want {
+			t.Fatalf("request=%s want=%s", got, want)
+		}
+	}
 }
 
 func TestScannerErrorDoesNotStopNextTick(t *testing.T) {

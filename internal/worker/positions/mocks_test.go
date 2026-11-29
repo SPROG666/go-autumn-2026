@@ -181,6 +181,18 @@ func (mr *MockobserverMockRecorder) Active(ctx, count any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Active", reflect.TypeOf((*Mockobserver)(nil).Active), ctx, count)
 }
 
+// Cancelled mocks base method.
+func (m *Mockobserver) Cancelled(ctx context.Context) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Cancelled", ctx)
+}
+
+// Cancelled indicates an expected call of Cancelled.
+func (mr *MockobserverMockRecorder) Cancelled(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancelled", reflect.TypeOf((*Mockobserver)(nil).Cancelled), ctx)
+}
+
 // Check mocks base method.
 func (m *Mockobserver) Check(ctx context.Context, result string) {
 	m.ctrl.T.Helper()
@@ -191,18 +203,6 @@ func (m *Mockobserver) Check(ctx context.Context, result string) {
 func (mr *MockobserverMockRecorder) Check(ctx, result any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Check", reflect.TypeOf((*Mockobserver)(nil).Check), ctx, result)
-}
-
-// Dropped mocks base method.
-func (m *Mockobserver) Dropped(ctx context.Context) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Dropped", ctx)
-}
-
-// Dropped indicates an expected call of Dropped.
-func (mr *MockobserverMockRecorder) Dropped(ctx any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Dropped", reflect.TypeOf((*Mockobserver)(nil).Dropped), ctx)
 }
 
 // Queue mocks base method.

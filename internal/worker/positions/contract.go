@@ -26,5 +26,5 @@ type observer interface {
 	Queue(ctx context.Context, size int64)
 	Active(ctx context.Context, count int64)
 	Requested(ctx context.Context, result string, duration time.Duration)
-	Dropped(ctx context.Context)
+	Cancelled(ctx context.Context)
 }

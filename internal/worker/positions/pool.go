@@ -143,7 +143,6 @@ func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) {
 	default:
 		delete(p.pending, value.ID)
 		p.observer.Check(ctx, "dropped")
-		p.observer.Dropped(ctx)
 		p.logger.WarnContext(ctx, "position request queue full", "trip_id", value.ID)
 	}
 }
@@ -163,6 +162,7 @@ func (p *Pool) process(ctx context.Context, item *task) {
 	p.mu.Lock()
 	p.observer.Queue(ctx, int64(len(p.queue)))
 	if p.pending[item.trip.ID] != item {
+		p.observer.Cancelled(ctx)
 		p.mu.Unlock()
 		return
 	}

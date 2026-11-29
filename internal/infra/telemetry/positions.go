@@ -54,8 +54,8 @@ func (o *PositionObserver) Check(ctx context.Context, result string) {
 }
 func (o *PositionObserver) Queue(ctx context.Context, size int64)   { o.queue.Record(ctx, size) }
 func (o *PositionObserver) Active(ctx context.Context, count int64) { o.active.Record(ctx, count) }
-func (o *PositionObserver) Dropped(ctx context.Context) {
-	o.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "dropped")))
+func (o *PositionObserver) Cancelled(ctx context.Context) {
+	o.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "cancelled")))
 }
 
 func (o *PositionObserver) Requested(ctx context.Context, result string, duration time.Duration) {

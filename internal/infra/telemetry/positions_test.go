@@ -34,7 +34,7 @@ func TestPositionMetrics(t *testing.T) {
 	observer.Active(ctx, 0)
 	observer.Requested(ctx, "success", 100*time.Millisecond)
 	observer.Requested(ctx, "error", time.Second)
-	observer.Dropped(ctx)
+	observer.Cancelled(ctx)
 	var data metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &data); err != nil {
 		t.Fatal(err)
@@ -60,17 +60,28 @@ func TestPositionMetrics(t *testing.T) {
 			t.Fatal("gauge did not return to zero", name, gauge)
 		}
 	}
-	for _, name := range []string{"tripgo.stale_checks", "tripgo.position_requests"} {
+	for name, results := range map[string][]string{
+		"tripgo.stale_checks":      {"queued", "duplicate", "dropped"},
+		"tripgo.position_requests": {"success", "error", "cancelled"},
+	} {
 		sum := metrics[name].Data.(metricdata.Sum[int64])
-		if len(sum.DataPoints) != 3 {
+		if len(sum.DataPoints) != len(results) {
 			t.Fatal(name, sum)
 		}
+		got := make(map[string]int64)
 		for _, point := range sum.DataPoints {
 			if point.Value != 1 {
 				t.Fatal("wrong counter", point)
 			}
-			if _, ok := point.Attributes.Value("result"); !ok {
+			result, ok := point.Attributes.Value("result")
+			if !ok {
 				t.Fatal("missing result attribute")
+			}
+			got[result.AsString()] = point.Value
+		}
+		for _, result := range results {
+			if got[result] != 1 {
+				t.Fatalf("%s: expected result=%s once, got %v", name, result, got)
 			}
 		}
 	}
