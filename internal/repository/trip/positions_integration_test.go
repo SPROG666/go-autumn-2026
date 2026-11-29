@@ -17,7 +17,6 @@ import (
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	positionrepo "github.com/SPROG666/go-autumn-2026/internal/repository/position"
 	repository "github.com/SPROG666/go-autumn-2026/internal/repository/trip"
 )
@@ -113,7 +112,7 @@ func TestStaleSelectionAndIndex(t *testing.T) {
 	completed.Status = trip.StatusCompleted
 	finished := now
 	completed.FinishedAt = &finished
-	for _, v := range []model.Trip{without, older, fresh, completed} {
+	for _, v := range []trip.Trip{without, older, fresh, completed} {
 		if _, err := f.repo.Create(ctx, v); err != nil {
 			t.Fatal(err)
 		}

@@ -11,14 +11,13 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/trip/create"
 )
 
 type fixture struct {
 	ctx      context.Context
-	params   model.CreateParams
-	value    model.Trip
+	params   trip.CreateParams
+	value    trip.Trip
 	key      uuid.UUID
 	repo     *MocktripRepository
 	history  *MockhistoryRepository
@@ -32,10 +31,10 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	params := model.CreateParams{UserID: uuid.New(), DriverID: uuid.New(), Price: 100}
+	params := trip.CreateParams{UserID: uuid.New(), DriverID: uuid.New(), Price: 100}
 	return &fixture{
 		ctx: context.Background(), params: params, key: uuid.New(),
-		value: model.Trip{ID: uuid.New(), UserID: params.UserID, DriverID: params.DriverID, Price: 100, Status: trip.StatusActive, StartedAt: time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC)},
+		value: trip.Trip{ID: uuid.New(), UserID: params.UserID, DriverID: params.DriverID, Price: 100, Status: trip.StatusActive, StartedAt: time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC)},
 		repo:  NewMocktripRepository(ctrl), history: NewMockhistoryRepository(ctrl), tx: NewMocktxManager(ctrl), keys: NewMockidempotencyRepository(ctrl), clock: NewMockclock(ctrl), ids: NewMockidGenerator(ctrl), observer: NewMockobserver(ctrl),
 	}
 }
@@ -114,7 +113,7 @@ func TestExecute(t *testing.T) {
 				t.Fatalf("error=%v; want %v", err, test.wantErr)
 			}
 			if test.wantErr != nil {
-				if got != (model.Trip{}) || replay {
+				if got != (trip.Trip{}) || replay {
 					t.Fatal("failed transaction returned a trip")
 				}
 				return

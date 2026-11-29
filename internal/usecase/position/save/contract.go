@@ -8,11 +8,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
+	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 )
 
 type tripRepository interface {
-	GetForUpdate(ctx context.Context, id uuid.UUID) (model.Trip, error)
+	GetForUpdate(ctx context.Context, id uuid.UUID) (trip.Trip, error)
 }
 type positionRepository interface {
 	Save(ctx context.Context, value position.Position) (position.Position, error)

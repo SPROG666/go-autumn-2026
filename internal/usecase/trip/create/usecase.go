@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 )
 
 type Usecase struct {
@@ -25,16 +24,16 @@ func New(trips tripRepository, history historyRepository, tx txManager, keys ide
 	return &Usecase{trips: trips, history: history, tx: tx, idempotency: keys, clock: clock, ids: ids, observer: observer}
 }
 
-func (u *Usecase) Execute(ctx context.Context, params model.CreateParams, key *uuid.UUID) (model.Trip, bool, error) {
+func (u *Usecase) Execute(ctx context.Context, params trip.CreateParams, key *uuid.UUID) (trip.Trip, bool, error) {
 	if err := params.Validate(); err != nil {
-		return model.Trip{}, false, fmt.Errorf("validate trip: %w", err)
+		return trip.Trip{}, false, fmt.Errorf("validate trip: %w", err)
 	}
 	if key != nil {
 		if err := u.idempotency.CleanupExpired(ctx); err != nil {
-			return model.Trip{}, false, fmt.Errorf("cleanup keys: %w", err)
+			return trip.Trip{}, false, fmt.Errorf("cleanup keys: %w", err)
 		}
 	}
-	var value model.Trip
+	var value trip.Trip
 	var replay bool
 	err := u.tx.Do(ctx, func(ctx context.Context) error {
 		if key != nil {
@@ -59,7 +58,7 @@ func (u *Usecase) Execute(ctx context.Context, params model.CreateParams, key *u
 		return nil
 	})
 	if err != nil {
-		return model.Trip{}, false, fmt.Errorf("create trip transaction: %w", err)
+		return trip.Trip{}, false, fmt.Errorf("create trip transaction: %w", err)
 	}
 	if !replay {
 		u.observer.Created(ctx, value.ID)
@@ -67,12 +66,12 @@ func (u *Usecase) Execute(ctx context.Context, params model.CreateParams, key *u
 	return value, replay, nil
 }
 
-func (u *Usecase) create(ctx context.Context, params model.CreateParams) (model.Trip, error) {
+func (u *Usecase) create(ctx context.Context, params trip.CreateParams) (trip.Trip, error) {
 	id, err := u.ids.New()
 	if err != nil {
-		return model.Trip{}, fmt.Errorf("generate trip ID: %w", err)
+		return trip.Trip{}, fmt.Errorf("generate trip ID: %w", err)
 	}
-	value, err := u.trips.Create(ctx, model.Trip{
+	value, err := u.trips.Create(ctx, trip.Trip{
 		ID: id, UserID: params.UserID, DriverID: params.DriverID,
 		StartLatitude: params.StartLatitude, StartLongitude: params.StartLongitude,
 		EndLatitude: params.EndLatitude, EndLongitude: params.EndLongitude,
@@ -80,10 +79,10 @@ func (u *Usecase) create(ctx context.Context, params model.CreateParams) (model.
 		StartedAt: u.clock.Now().UTC().Truncate(time.Microsecond),
 	})
 	if err != nil {
-		return model.Trip{}, fmt.Errorf("save trip: %w", err)
+		return trip.Trip{}, fmt.Errorf("save trip: %w", err)
 	}
 	if err := u.history.Add(ctx, value.ID, nil, value.Status, value.StartedAt); err != nil {
-		return model.Trip{}, fmt.Errorf("save initial status: %w", err)
+		return trip.Trip{}, fmt.Errorf("save initial status: %w", err)
 	}
 	return value, nil
 }

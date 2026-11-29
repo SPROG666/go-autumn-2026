@@ -11,7 +11,6 @@ import (
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/position/list"
 )
 
@@ -28,7 +27,7 @@ func TestExecute(t *testing.T) {
 			trips, repo := NewMocktripRepository(ctrl), NewMockpositionRepository(ctrl)
 			id := uuid.New()
 			values := []position.Position{{ID: 1, TripID: id}}
-			trips.EXPECT().Get(gomock.Any(), id).Return(model.Trip{}, test.tripErr)
+			trips.EXPECT().Get(gomock.Any(), id).Return(trip.Trip{}, test.tripErr)
 			if test.tripErr == nil {
 				repo.EXPECT().List(gomock.Any(), id).Return(values, test.listErr)
 			}

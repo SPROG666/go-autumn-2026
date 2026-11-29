@@ -16,7 +16,6 @@ import (
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	"github.com/SPROG666/go-autumn-2026/internal/http/response"
 	"github.com/SPROG666/go-autumn-2026/internal/http/trip/create"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 )
 
 func TestHandler(t *testing.T) {
@@ -36,8 +35,8 @@ func TestHandler(t *testing.T) {
 			writer := response.New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
 			handler := create.New(repo, writer)
 			id, user, driver := uuid.New(), uuid.New(), uuid.New()
-			value := model.Trip{ID: id, UserID: user, DriverID: driver, Status: trip.StatusActive, Price: 100}
-			params := model.CreateParams{UserID: user, DriverID: driver, StartLatitude: 10, StartLongitude: 20, EndLatitude: 30, EndLongitude: 40, Price: 100}
+			value := trip.Trip{ID: id, UserID: user, DriverID: driver, Status: trip.StatusActive, Price: 100}
+			params := trip.CreateParams{UserID: user, DriverID: driver, StartLatitude: 10, StartLongitude: 20, EndLatitude: 30, EndLongitude: 40, Price: 100}
 			body := `{"user_id":"` + user.String() + `","driver_id":"` + driver.String() + `","start_point":{"latitude":10,"longitude":20},"end_point":{"latitude":30,"longitude":40},"price":100}`
 			repo.EXPECT().Execute(gomock.Any(), params, nil).Return(value, false, test.err)
 			r := httptest.NewRequest("POST", "/api/v1/trips/"+id.String(), strings.NewReader(body))
@@ -88,7 +87,7 @@ func TestReplay(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	repo := NewMockusecase(ctrl)
 	key, id := uuid.New(), uuid.New()
-	repo.EXPECT().Execute(gomock.Any(), gomock.Any(), &key).Return(model.Trip{ID: id, Status: trip.StatusCompleted}, true, nil)
+	repo.EXPECT().Execute(gomock.Any(), gomock.Any(), &key).Return(trip.Trip{ID: id, Status: trip.StatusCompleted}, true, nil)
 	handler := create.New(repo, response.New(slog.New(slog.NewJSONHandler(io.Discard, nil))))
 	w := httptest.NewRecorder()
 	handler.CreateTrip(w, httptest.NewRequest("POST", "/api/v1/trips", strings.NewReader(`{}`)), api.CreateTripParams{IdempotencyKey: &key})

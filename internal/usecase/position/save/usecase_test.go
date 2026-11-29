@@ -11,7 +11,6 @@ import (
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/position/save"
 )
 
@@ -40,7 +39,7 @@ func TestExecute(t *testing.T) {
 				}
 				return test.commitErr
 			})
-			trips.EXPECT().GetForUpdate(gomock.Any(), input.TripID).Return(model.Trip{Status: test.status}, test.lockErr)
+			trips.EXPECT().GetForUpdate(gomock.Any(), input.TripID).Return(trip.Trip{Status: test.status}, test.lockErr)
 			output := input
 			output.ID = 42
 			if test.lockErr == nil && test.status == trip.StatusActive {

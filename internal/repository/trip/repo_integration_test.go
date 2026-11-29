@@ -19,7 +19,6 @@ import (
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/postgres/transaction"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	repository "github.com/SPROG666/go-autumn-2026/internal/repository/trip"
 )
 
@@ -90,8 +89,8 @@ func database(t *testing.T) *databaseFixture {
 	return &databaseFixture{pool: pool, repo: repository.NewRepository(pool, 5*time.Second), history: repository.NewHistoryRepository(pool, 5*time.Second), keys: repository.NewIdempotencyRepository(pool, 5*time.Second, time.Hour), tx: transaction.NewTransactionManager(pool, 5*time.Second)}
 }
 
-func newTrip() model.Trip {
-	return model.Trip{ID: uuid.New(), UserID: uuid.New(), DriverID: uuid.New(), StartLatitude: 59, StartLongitude: 30, EndLatitude: 60, EndLongitude: 31, Price: 100, Status: trip.StatusActive, StartedAt: time.Now().UTC().Truncate(time.Microsecond)}
+func newTrip() trip.Trip {
+	return trip.Trip{ID: uuid.New(), UserID: uuid.New(), DriverID: uuid.New(), StartLatitude: 59, StartLongitude: 30, EndLatitude: 60, EndLongitude: 31, Price: 100, Status: trip.StatusActive, StartedAt: time.Now().UTC().Truncate(time.Microsecond)}
 }
 
 func TestRepositoryLifecycle(t *testing.T) {
@@ -164,7 +163,7 @@ func TestConcurrentDriverConstraint(t *testing.T) {
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
-	for _, value := range []model.Trip{first, second} {
+	for _, value := range []trip.Trip{first, second} {
 		wg.Go(func() { <-start; _, err := f.repo.Create(context.Background(), value); results <- err })
 	}
 	close(start)
@@ -190,7 +189,7 @@ func TestIdempotency(t *testing.T) {
 	f := database(t)
 	ctx := context.Background()
 	value, key := newTrip(), uuid.New()
-	params := model.CreateParams{UserID: value.UserID, DriverID: value.DriverID, Price: value.Price}
+	params := trip.CreateParams{UserID: value.UserID, DriverID: value.DriverID, Price: value.Price}
 	if _, _, err := f.keys.Reserve(ctx, key, params); err == nil {
 		t.Fatal("reservation outside a transaction accepted")
 	}

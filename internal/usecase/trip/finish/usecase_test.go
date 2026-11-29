@@ -11,7 +11,6 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/trip/finish"
 )
 
@@ -26,7 +25,7 @@ func TestExecute(t *testing.T) {
 			u := finish.New(repo, history, tx, clock, observer)
 			ctx, id := context.Background(), uuid.New()
 			at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-			value := model.Trip{ID: id, Status: trip.StatusActive}
+			value := trip.Trip{ID: id, Status: trip.StatusActive}
 			want := value
 			if err := want.Finish(at); err != nil {
 				t.Fatal(err)
@@ -43,7 +42,7 @@ func TestExecute(t *testing.T) {
 			var wantErr error
 			if scenario == "missing" {
 				wantErr = trip.ErrTripNotFound
-				repo.EXPECT().GetForUpdate(ctx, id).Return(model.Trip{}, wantErr)
+				repo.EXPECT().GetForUpdate(ctx, id).Return(trip.Trip{}, wantErr)
 			} else {
 				if scenario == alreadyCompleted {
 					value = want
@@ -79,7 +78,7 @@ func TestExecute(t *testing.T) {
 			if wantErr == nil && !reflect.DeepEqual(got, want) {
 				t.Fatalf("Execute = %+v; want %+v", got, want)
 			}
-			if wantErr != nil && got != (model.Trip{}) {
+			if wantErr != nil && got != (trip.Trip{}) {
 				t.Fatalf("failed transaction returned %+v", got)
 			}
 		})
