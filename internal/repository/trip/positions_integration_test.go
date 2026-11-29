@@ -121,7 +121,10 @@ func TestStaleSelectionAndIndex(t *testing.T) {
 	savePosition(t, f, position.Position{TripID: older.ID, RecordedAt: now.Add(-5 * time.Minute)})
 	savePosition(t, f, position.Position{TripID: fresh.ID, RecordedAt: now})
 	values, err := f.repo.Stale(ctx, time.Minute)
-	want := []position.StaleTrip{{ID: older.ID, DriverID: older.DriverID}, {ID: without.ID, DriverID: without.DriverID}}
+	want := []position.StaleTrip{
+		{ID: older.ID, DriverID: older.DriverID, LastActivityAt: now.Add(-5 * time.Minute)},
+		{ID: without.ID, DriverID: without.DriverID, LastActivityAt: without.StartedAt},
+	}
 	if err != nil || !slices.Equal(values, want) {
 		t.Fatalf("stale=%+v err=%v want=%+v", values, err, want)
 	}

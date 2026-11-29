@@ -412,3 +412,148 @@ func TestScannerErrorDoesNotStopNextTick(t *testing.T) {
 	f.tick(t, []position.StaleTrip{stale()}, "queued")
 	receive(t, f.requests)
 }
+
+func TestCursorSurvivesChangesBetweenTicks(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		equalTimes   bool
+		moveBoundary bool
+		insertBefore bool
+		removeTail   bool
+		emptyTick    bool
+		failedTick   bool
+	}{
+		{name: "boundary disappeared"},
+		{name: "equal timestamps", equalTimes: true},
+		{name: "boundary moved", moveBoundary: true},
+		{name: "new trip before boundary", insertBefore: true},
+		{name: "tail disappeared", removeTail: true},
+		{name: "empty tick", emptyTick: true},
+		{name: "failed tick", failedTick: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t, 1, 1)
+			a, b, c, inserted := stale(), stale(), stale(), stale()
+			a.ID, b.ID, c.ID = uuid.UUID{15: 1}, uuid.UUID{15: 2}, uuid.UUID{15: 3}
+			a.LastActivityAt = time.Unix(1, 0).UTC()
+			b.LastActivityAt, c.LastActivityAt = time.Unix(2, 0).UTC(), time.Unix(3, 0).UTC()
+			inserted.LastActivityAt = time.Unix(0, 0).UTC()
+			if test.equalTimes {
+				b.LastActivityAt, c.LastActivityAt = a.LastActivityAt, a.LastActivityAt
+			}
+			started, release := make(chan struct{}), make(chan struct{})
+			f.push.EXPECT().RequestPosition(gomock.Any(), a).DoAndReturn(func(ctx context.Context, _ position.StaleTrip) error {
+				close(started)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			f.push.EXPECT().RequestPosition(gomock.Any(), b).Return(nil)
+			f.start(t, context.Background())
+			f.tick(t, []position.StaleTrip{a}, "queued")
+			receive(t, started)
+			f.tick(t, []position.StaleTrip{a, b, c}, "duplicate", "queued", "dropped")
+			close(release)
+			receive(t, f.requests)
+			receive(t, f.requests)
+			if test.emptyTick {
+				f.tick(t, nil)
+			}
+			if test.failedTick {
+				f.repo.EXPECT().Stale(gomock.Any(), time.Minute).Return(nil, errors.New("temporary scan failure"))
+				f.ticker.ticks <- time.Now()
+			}
+			next, want := []position.StaleTrip{a, c}, c
+			if test.removeTail || test.emptyTick {
+				next, want = []position.StaleTrip{a}, a
+			}
+			if test.moveBoundary {
+				b.LastActivityAt = time.Unix(4, 0).UTC()
+				next = append(next, b)
+				f.push.EXPECT().RequestPosition(gomock.Any(), b).Return(nil).AnyTimes()
+			}
+			if test.insertBefore {
+				next = append([]position.StaleTrip{inserted}, next...)
+			}
+			called := make(chan uuid.UUID, 4)
+			if want.ID != a.ID {
+				f.push.EXPECT().RequestPosition(gomock.Any(), a).DoAndReturn(func(context.Context, position.StaleTrip) error {
+					called <- a.ID
+					return nil
+				}).AnyTimes()
+			}
+			if test.insertBefore {
+				f.push.EXPECT().RequestPosition(gomock.Any(), inserted).Return(nil).AnyTimes()
+			}
+			f.push.EXPECT().RequestPosition(gomock.Any(), want).DoAndReturn(func(context.Context, position.StaleTrip) error {
+				called <- want.ID
+				return nil
+			})
+			f.tick(t, next, "queued")
+			if got := receive(t, called); got != want.ID {
+				t.Fatal("wrong continuation", got)
+			}
+			receive(t, f.requests)
+		})
+	}
+}
+
+func TestCursorWrapsWithinOneTickWithoutRepeatingTrips(t *testing.T) {
+	f := newFixture(t, 1, 10)
+	trips := make([]position.StaleTrip, 12)
+	for i := range trips {
+		trips[i] = stale()
+		trips[i].LastActivityAt = time.Unix(int64(i+1), 0).UTC()
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	f.push.EXPECT().RequestPosition(gomock.Any(), trips[0]).DoAndReturn(func(ctx context.Context, _ position.StaleTrip) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	for _, value := range trips[1:11] {
+		f.push.EXPECT().RequestPosition(gomock.Any(), value).Return(nil)
+	}
+	f.start(t, context.Background())
+	f.tick(t, trips[:1], "queued")
+	receive(t, started)
+	results := make([]string, len(trips))
+	for i := range results {
+		results[i] = "queued"
+	}
+	results[0], results[len(results)-1] = "duplicate", "dropped"
+	f.tick(t, trips, results...)
+	close(release)
+	for range 11 {
+		receive(t, f.requests)
+	}
+	// The old boundary is trip 11; a single tick must visit 12, then 1 and 2.
+	called := make(chan uuid.UUID, 3)
+	want := []position.StaleTrip{trips[11], trips[0], trips[1]}
+	for _, value := range want {
+		f.push.EXPECT().RequestPosition(gomock.Any(), value).DoAndReturn(func(_ context.Context, trip position.StaleTrip) error {
+			called <- trip.ID
+			return nil
+		})
+	}
+	f.tick(t, []position.StaleTrip{trips[0], trips[1], trips[11]}, "queued", "queued", "queued")
+	for _, value := range want {
+		if got := receive(t, called); got != value.ID {
+			t.Fatalf("wrong circular order: got=%s want=%s", got, value.ID)
+		}
+		receive(t, f.requests)
+	}
+	if err := f.pool.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.checks) != 0 || len(f.requests) != 0 {
+		t.Fatal("scanner repeated a trip within the same tick")
+	}
+}

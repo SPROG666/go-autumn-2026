@@ -13,7 +13,7 @@ import (
 func (r *Repository) Stale(ctx context.Context, staleAfter time.Duration) ([]position.StaleTrip, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
-	rows, err := r.executor(ctx).Query(ctx, `SELECT id, driver_id FROM trips
+	rows, err := r.executor(ctx).Query(ctx, `SELECT id, driver_id, COALESCE(last_position_at, started_at) FROM trips
         WHERE status = 'active'
           AND COALESCE(last_position_at, started_at) < CURRENT_TIMESTAMP - $1 * INTERVAL '1 second'
         ORDER BY COALESCE(last_position_at, started_at), id`, staleAfter.Seconds())
@@ -23,7 +23,8 @@ func (r *Repository) Stale(ctx context.Context, staleAfter time.Duration) ([]pos
 	defer rows.Close()
 	values, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (position.StaleTrip, error) {
 		var value position.StaleTrip
-		err := row.Scan(&value.ID, &value.DriverID)
+		err := row.Scan(&value.ID, &value.DriverID, &value.LastActivityAt)
+		value.LastActivityAt = value.LastActivityAt.UTC()
 		return value, err
 	})
 	if err != nil {

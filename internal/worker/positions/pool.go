@@ -1,10 +1,12 @@
 package positions
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -29,6 +31,11 @@ type task struct {
 }
 
 var errPositionReceived = errors.New("position received")
+
+type scanCursor struct {
+	at time.Time
+	id uuid.UUID
+}
 
 type Pool struct {
 	cfg       Config
@@ -98,6 +105,7 @@ func (p *Pool) Stop(ctx context.Context) error {
 }
 
 func (p *Pool) scan(ctx context.Context) {
+	var cursor *scanCursor
 	for {
 		select {
 		case <-ctx.Done():
@@ -106,12 +114,12 @@ func (p *Pool) scan(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			p.check(ctx)
+			cursor = p.check(ctx, cursor)
 		}
 	}
 }
 
-func (p *Pool) check(ctx context.Context) {
+func (p *Pool) check(ctx context.Context, cursor *scanCursor) *scanCursor {
 	ctx, span := p.tracer.Start(ctx, "positions.scan")
 	defer span.End()
 	trips, err := p.trips.Stale(ctx, p.cfg.StaleAfter)
@@ -119,22 +127,41 @@ func (p *Pool) check(ctx context.Context) {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "stale_query")
 		p.logger.WarnContext(ctx, "stale trips scan failed", "error", err)
-		return
+		return cursor
 	}
-	for _, value := range trips {
-		if ctx.Err() != nil {
-			return
+	start := 0
+	if cursor != nil {
+		start = sort.Search(len(trips), func(i int) bool {
+			order := trips[i].LastActivityAt.Compare(cursor.at)
+			return order > 0 || order == 0 && bytes.Compare(trips[i].ID[:], cursor.id[:]) > 0
+		})
+		if start == len(trips) {
+			start = 0
+			cursor = nil
 		}
-		p.enqueue(ctx, value)
 	}
+	for offset := range trips {
+		value := trips[(start+offset)%len(trips)]
+		if ctx.Err() != nil {
+			return cursor
+		}
+		if !p.enqueue(ctx, value) {
+			return cursor
+		}
+		if cursor == nil {
+			cursor = &scanCursor{}
+		}
+		cursor.at, cursor.id = value.LastActivityAt, value.ID
+	}
+	return nil
 }
 
-func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) {
+func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, exists := p.pending[value.ID]; exists {
 		p.observer.Check(ctx, "duplicate")
-		return
+		return true
 	}
 	item := &task{trip: value, source: trace.SpanContextFromContext(ctx)}
 	// Publish the token and channel item under the same lock as cancellation.
@@ -143,10 +170,12 @@ func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) {
 	case p.queue <- item:
 		p.observer.Check(ctx, "queued")
 		p.observer.Queue(ctx, int64(len(p.queue)))
+		return true
 	default:
 		delete(p.pending, value.ID)
 		p.observer.Check(ctx, "dropped")
 		p.logger.WarnContext(ctx, "position request queue full", "trip_id", value.ID)
+		return false
 	}
 }
 

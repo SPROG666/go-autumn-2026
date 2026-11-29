@@ -32,6 +32,7 @@ func (p Position) Validate(now time.Time) error {
 }
 
 type StaleTrip struct {
-	ID       uuid.UUID
-	DriverID uuid.UUID
+	ID             uuid.UUID
+	DriverID       uuid.UUID
+	LastActivityAt time.Time
 }
