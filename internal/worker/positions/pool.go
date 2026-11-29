@@ -52,6 +52,8 @@ type Pool struct {
 	stopScan  context.CancelFunc
 	abortJobs context.CancelFunc
 	done      chan struct{}
+
+	cancelledDuringScan map[uuid.UUID]struct{} // Non-nil only while a scan is in progress; protected by mu.
 }
 
 func New(cfg Config, trips tripRepository, push gateway, ticker Ticker, observer observer, logger *slog.Logger, tracer trace.Tracer) *Pool {
@@ -122,6 +124,14 @@ func (p *Pool) scan(ctx context.Context) {
 func (p *Pool) check(ctx context.Context, cursor *scanCursor) *scanCursor {
 	ctx, span := p.tracer.Start(ctx, "positions.scan")
 	defer span.End()
+	p.mu.Lock()
+	p.cancelledDuringScan = make(map[uuid.UUID]struct{})
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.cancelledDuringScan = nil
+		p.mu.Unlock()
+	}()
 	trips, err := p.trips.Stale(ctx, p.cfg.StaleAfter)
 	if err != nil {
 		span.RecordError(err)
@@ -159,6 +169,9 @@ func (p *Pool) check(ctx context.Context, cursor *scanCursor) *scanCursor {
 func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, cancelled := p.cancelledDuringScan[value.ID]; cancelled {
+		return true
+	}
 	if _, exists := p.pending[value.ID]; exists {
 		p.observer.Check(ctx, "duplicate")
 		return true
@@ -182,6 +195,9 @@ func (p *Pool) enqueue(ctx context.Context, value position.StaleTrip) bool {
 func (p *Pool) Cancel(id uuid.UUID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.cancelledDuringScan != nil {
+		p.cancelledDuringScan[id] = struct{}{}
+	}
 	if item, exists := p.pending[id]; exists {
 		if item.cancel != nil {
 			item.cancel(errPositionReceived)

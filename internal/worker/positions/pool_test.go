@@ -413,6 +413,91 @@ func TestScannerErrorDoesNotStopNextTick(t *testing.T) {
 	receive(t, f.requests)
 }
 
+type scanCompletions struct {
+	*tracetest.SpanRecorder
+	done chan struct{}
+}
+
+func (s *scanCompletions) OnEnd(span sdktrace.ReadOnlySpan) {
+	s.SpanRecorder.OnEnd(span)
+	if span.Name() == "positions.scan" {
+		s.done <- struct{}{}
+	}
+}
+
+func TestPositionReceivedDuringSelectionIsNotEnqueued(t *testing.T) {
+	const (
+		staleSnapshot = "stale snapshot"
+		resultQueued  = "queued"
+	)
+	for _, name := range []string{staleSnapshot, "empty snapshot", "query failure"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, 1, 2)
+			a, b := stale(), stale()
+			scans := &scanCompletions{SpanRecorder: tracetest.NewSpanRecorder(), done: make(chan struct{}, 1)}
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(scans))
+			t.Cleanup(func() {
+				if err := provider.Shutdown(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			f.pool = positions.New(positions.Config{Workers: 1, QueueSize: 2, StaleAfter: time.Minute, RequestTimeout: time.Minute},
+				f.repo, f.push, f.ticker, f.observer, slog.New(slog.NewJSONHandler(io.Discard, nil)), provider.Tracer("test"))
+			selected, release := make(chan struct{}), make(chan struct{})
+			f.repo.EXPECT().Stale(gomock.Any(), time.Minute).DoAndReturn(func(ctx context.Context, _ time.Duration) ([]position.StaleTrip, error) {
+				// The snapshot predates the position; delay its delivery to the scanner.
+				snapshot := []position.StaleTrip{a, b}
+				close(selected)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				switch name {
+				case "empty snapshot":
+					return nil, nil
+				case "query failure":
+					return nil, errors.New("query failed after position arrived")
+				default:
+					return snapshot, nil
+				}
+			})
+			if name == staleSnapshot {
+				f.push.EXPECT().RequestPosition(gomock.Any(), b).Return(nil)
+			}
+			f.start(t, context.Background())
+			f.ticker.ticks <- time.Now()
+			receive(t, selected)
+			// No task exists yet, but cancellation must invalidate this snapshot.
+			f.pool.Cancel(a.ID)
+			f.pool.Cancel(a.ID)
+			close(release)
+			receive(t, scans.done)
+			if name == staleSnapshot {
+				if got := receive(t, f.checks); got != resultQueued {
+					t.Fatal(got)
+				}
+				if got := receive(t, f.requests); got != resultSuccess {
+					t.Fatal(got)
+				}
+			}
+			if len(f.checks) != 0 || len(f.requests) != 0 {
+				t.Fatal("a discarded snapshot entry must not count as a queued or cancelled request")
+			}
+
+			// A later scan may find this trip stale again. Neither the old marker
+			// nor cancellation outside a scan may suppress that new selection.
+			f.pool.Cancel(a.ID)
+			f.push.EXPECT().RequestPosition(gomock.Any(), a).Return(nil)
+			f.tick(t, []position.StaleTrip{a}, resultQueued)
+			receive(t, scans.done)
+			if got := receive(t, f.requests); got != resultSuccess {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestCursorSurvivesChangesBetweenTicks(t *testing.T) {
 	for _, test := range []struct {
 		name         string
