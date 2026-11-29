@@ -109,14 +109,13 @@ func checkMetrics(t *testing.T, data metricdata.ResourceMetrics, status int) {
 				if len(points) != 1 || points[0].Count != 1 {
 					t.Fatal("duration", points)
 				}
-				attrs := points[0].Attributes.ToSlice()
-				for _, attr := range attrs {
-					if attr.Key == "http.route" && attr.Value.AsString() != "/api/v1/trips/{tripId}" {
-						t.Fatal("raw route", attr)
-					}
-					if attr.Key == "http.response.status_code" && attr.Value.AsInt64() != int64(status) {
-						t.Fatal("wrong status", attr)
-					}
+				route, ok := points[0].Attributes.Value("http.route")
+				if !ok || route.AsString() != "/api/v1/trips/{tripId}" {
+					t.Fatal("missing or wrong http.route", route)
+				}
+				responseStatus, ok := points[0].Attributes.Value("http.response.status_code")
+				if !ok || responseStatus.AsInt64() != int64(status) {
+					t.Fatal("missing or wrong http.response.status_code", responseStatus)
 				}
 				foundDuration = true
 			case "http.server.active_requests":
