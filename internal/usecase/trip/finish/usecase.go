@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SPROG666/go-autumn-2026/internal/model"
+	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 )
 
 type Usecase struct {
@@ -21,8 +21,8 @@ func New(trips tripRepository, history historyRepository, tx txManager, clock cl
 	return &Usecase{trips: trips, history: history, tx: tx, clock: clock, observer: observer}
 }
 
-func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error) {
-	var value model.Trip
+func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error) {
+	var value trip.Trip
 	err := u.tx.Do(ctx, func(ctx context.Context) error {
 		var err error
 		value, err = u.trips.GetForUpdate(ctx, id)
@@ -42,7 +42,7 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error)
 		return nil
 	})
 	if err != nil {
-		return model.Trip{}, fmt.Errorf("finish trip transaction: %w", err)
+		return trip.Trip{}, fmt.Errorf("finish trip transaction: %w", err)
 	}
 	u.observer.Completed(ctx, value.ID)
 	return value, nil

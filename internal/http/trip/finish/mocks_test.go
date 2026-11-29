@@ -13,7 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
-	model "github.com/SPROG666/go-autumn-2026/internal/model"
+	trip "github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -43,10 +43,10 @@ func (m *Mockusecase) EXPECT() *MockusecaseMockRecorder {
 }
 
 // Execute mocks base method.
-func (m *Mockusecase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error) {
+func (m *Mockusecase) Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Execute", ctx, id)
-	ret0, _ := ret[0].(model.Trip)
+	ret0, _ := ret[0].(trip.Trip)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

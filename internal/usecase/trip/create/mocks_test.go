@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 	time "time"
 
-	model "github.com/SPROG666/go-autumn-2026/internal/model"
+	trip "github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -44,10 +44,10 @@ func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 }
 
 // Create mocks base method.
-func (m *MocktripRepository) Create(ctx context.Context, value model.Trip) (model.Trip, error) {
+func (m *MocktripRepository) Create(ctx context.Context, value trip.Trip) (trip.Trip, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Create", ctx, value)
-	ret0, _ := ret[0].(model.Trip)
+	ret0, _ := ret[0].(trip.Trip)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -59,10 +59,10 @@ func (mr *MocktripRepositoryMockRecorder) Create(ctx, value any) *gomock.Call {
 }
 
 // Get mocks base method.
-func (m *MocktripRepository) Get(ctx context.Context, id uuid.UUID) (model.Trip, error) {
+func (m *MocktripRepository) Get(ctx context.Context, id uuid.UUID) (trip.Trip, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Get", ctx, id)
-	ret0, _ := ret[0].(model.Trip)
+	ret0, _ := ret[0].(trip.Trip)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -188,7 +188,7 @@ func (mr *MockidempotencyRepositoryMockRecorder) CleanupExpired(ctx any) *gomock
 }
 
 // Reserve mocks base method.
-func (m *MockidempotencyRepository) Reserve(ctx context.Context, key uuid.UUID, params model.CreateParams) (uuid.UUID, bool, error) {
+func (m *MockidempotencyRepository) Reserve(ctx context.Context, key uuid.UUID, params trip.CreateParams) (uuid.UUID, bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Reserve", ctx, key, params)
 	ret0, _ := ret[0].(uuid.UUID)

@@ -1,0 +1,6 @@
+Repository.Stale(ctx, time.Minute); 20,004 trips; ANALYZE trips before EXPLAIN.
+
+Index Scan using trips_active_last_position_idx on trips  (cost=0.29..1044.98 rows=6668 width=40) (actual time=0.011..0.012 rows=2 loops=1)
+  Index Cond: (COALESCE(last_position_at, started_at) < (CURRENT_TIMESTAMP - '00:01:00'::interval))
+Planning Time: 0.422 ms
+Execution Time: 0.023 ms

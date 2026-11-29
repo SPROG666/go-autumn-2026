@@ -6,12 +6,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	"github.com/SPROG666/go-autumn-2026/internal/http/response"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 )
 
 type usecase interface {
-	Execute(ctx context.Context, id uuid.UUID) (model.Trip, error)
+	Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error)
 }
 type Handler struct {
 	usecase  usecase

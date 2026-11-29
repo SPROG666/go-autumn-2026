@@ -16,7 +16,6 @@ import (
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	"github.com/SPROG666/go-autumn-2026/internal/http/response"
 	"github.com/SPROG666/go-autumn-2026/internal/http/trip/get"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
 )
 
 func TestHandler(t *testing.T) {
@@ -35,7 +34,7 @@ func TestHandler(t *testing.T) {
 			writer := response.New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
 			handler := get.New(repo, writer)
 			id, user, driver := uuid.New(), uuid.New(), uuid.New()
-			value := model.Trip{ID: id, UserID: user, DriverID: driver, Status: trip.StatusActive, Price: 100}
+			value := trip.Trip{ID: id, UserID: user, DriverID: driver, Status: trip.StatusActive, Price: 100}
 			body := ""
 			repo.EXPECT().Execute(gomock.Any(), id).Return(value, test.err)
 			r := httptest.NewRequest("POST", "/api/v1/trips/"+id.String(), strings.NewReader(body))

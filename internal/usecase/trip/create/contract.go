@@ -7,12 +7,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/SPROG666/go-autumn-2026/internal/model"
+	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 )
 
 type tripRepository interface {
-	Create(ctx context.Context, value model.Trip) (model.Trip, error)
-	Get(ctx context.Context, id uuid.UUID) (model.Trip, error)
+	Create(ctx context.Context, value trip.Trip) (trip.Trip, error)
+	Get(ctx context.Context, id uuid.UUID) (trip.Trip, error)
 }
 
 type historyRepository interface {
@@ -23,7 +23,7 @@ type txManager interface {
 }
 type idempotencyRepository interface {
 	CleanupExpired(ctx context.Context) error
-	Reserve(ctx context.Context, key uuid.UUID, params model.CreateParams) (uuid.UUID, bool, error)
+	Reserve(ctx context.Context, key uuid.UUID, params trip.CreateParams) (uuid.UUID, bool, error)
 	Save(ctx context.Context, key, id uuid.UUID) error
 }
 type (

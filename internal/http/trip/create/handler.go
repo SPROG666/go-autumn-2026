@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/SPROG666/go-autumn-2026/api"
-	"github.com/SPROG666/go-autumn-2026/internal/model"
+	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 )
 
 func (h *Handler) CreateTrip(w http.ResponseWriter, r *http.Request, params api.CreateTripParams) {
@@ -23,7 +23,7 @@ func (h *Handler) CreateTrip(w http.ResponseWriter, r *http.Request, params api.
 		return
 	}
 
-	value, replay, err := h.usecase.Execute(r.Context(), model.CreateParams{
+	value, replay, err := h.usecase.Execute(r.Context(), trip.CreateParams{
 		UserID: body.UserId, DriverID: body.DriverId,
 		StartLatitude: body.StartPoint.Latitude, StartLongitude: body.StartPoint.Longitude,
 		EndLatitude: body.EndPoint.Latitude, EndLongitude: body.EndPoint.Longitude,
