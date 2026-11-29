@@ -6,18 +6,36 @@ import (
 	"context"
 	"errors"
 	"os"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/domain/trip"
 	"github.com/SPROG666/go-autumn-2026/internal/model"
 	positionrepo "github.com/SPROG666/go-autumn-2026/internal/repository/position"
+	repository "github.com/SPROG666/go-autumn-2026/internal/repository/trip"
 )
+
+type recordedQuery struct {
+	sql  string
+	args []any
+}
+
+type queryRecordingPool struct {
+	*pgxpool.Pool
+	queries []recordedQuery
+}
+
+func (p *queryRecordingPool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	p.queries = append(p.queries, recordedQuery{sql: sql, args: append([]any(nil), args...)})
+	return p.Pool.Query(ctx, sql, args...)
+}
 
 func savePosition(t *testing.T, f *databaseFixture, p position.Position) position.Position {
 	t.Helper()
@@ -53,7 +71,7 @@ func TestPositionsAtomicityOrderingAndLateArrival(t *testing.T) {
 		t.Fatalf("last position=%+v err=%v", got.LastPositionAt, err)
 	}
 	positions, err := repo.List(ctx, value.ID)
-	if err != nil || !reflect.DeepEqual(positions, []position.Position{old, fresh, same}) {
+	if err != nil || !slices.Equal(positions, []position.Position{old, fresh, same}) {
 		t.Fatalf("positions=%+v err=%v", positions, err)
 	}
 	// Make UPDATE fail after INSERT; both the inserted point and time must roll back.
@@ -104,7 +122,7 @@ func TestStaleSelectionAndIndex(t *testing.T) {
 	savePosition(t, f, position.Position{TripID: fresh.ID, RecordedAt: now})
 	values, err := f.repo.Stale(ctx, time.Minute)
 	want := []position.StaleTrip{{ID: older.ID, DriverID: older.DriverID}, {ID: without.ID, DriverID: without.DriverID}}
-	if err != nil || !reflect.DeepEqual(values, want) {
+	if err != nil || !slices.Equal(values, want) {
 		t.Fatalf("stale=%+v err=%v want=%+v", values, err, want)
 	}
 	// Representative selective workload: the planner must pick our expression index.
@@ -116,10 +134,19 @@ func TestStaleSelectionAndIndex(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `ANALYZE trips`); err != nil {
 		t.Fatal(err)
 	}
+
+	recorder := &queryRecordingPool{Pool: f.pool}
+	repo := repository.NewRepository(recorder, 5*time.Second)
+	values, err = repo.Stale(ctx, time.Minute)
+	if err != nil || !slices.Equal(values, want) {
+		t.Fatalf("stale=%+v err=%v want=%+v", values, err, want)
+	}
+	if len(recorder.queries) != 1 {
+		t.Fatalf("expected one Stale query, got %d", len(recorder.queries))
+	}
+	query := recorder.queries[0]
 	var plan string
-	rows, err := f.pool.Query(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) SELECT id,driver_id FROM trips
-        WHERE status='active' AND COALESCE(last_position_at,started_at)<CURRENT_TIMESTAMP-$1*INTERVAL '1 second'
-        ORDER BY COALESCE(last_position_at,started_at),id`, 60.0)
+	rows, err := f.pool.Query(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query.sql, query.args...)
 	if err != nil {
 		t.Fatal(err)
 	}
