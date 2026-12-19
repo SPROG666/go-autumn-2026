@@ -41,6 +41,20 @@ type Config struct {
 	PushHTTPURL             string        `env:"PUSH_HTTP_URL" env-required:"true" validate:"http_url"`
 	PushRequestTimeout      time.Duration `env:"PUSH_REQUEST_TIMEOUT" env-default:"1s" validate:"gt=0"`
 	ServiceVersion          string        `env:"SERVICE_VERSION" env-default:"dev" validate:"notblank"`
+
+	GRPCAddr             string        `env:"GRPC_ADDR" env-required:"true" validate:"notblank,listen_addr"`
+	PushTransport        string        `env:"PUSH_TRANSPORT" env-default:"grpc" validate:"oneof=grpc http"`
+	PushGRPCAddr         string        `env:"PUSH_GRPC_ADDR" env-required:"true" validate:"notblank,listen_addr"`
+	BrokerBrokers        []string      `env:"BROKER_BROKERS" env-required:"true" env-separator:"," validate:"min=1,dive,notblank,listen_addr"`
+	BrokerDialAddress    string        `env:"BROKER_DIAL_ADDRESS" validate:"omitempty,listen_addr"`
+	BrokerTimeout        time.Duration `env:"BROKER_TIMEOUT" env-default:"3s" validate:"gt=0"`
+	TripEventsTopic      string        `env:"TRIP_EVENTS_TOPIC" env-default:"trip.events.v1" validate:"notblank"`
+	TripCommandsTopic    string        `env:"TRIP_COMMANDS_TOPIC" env-default:"trip.commands.v1" validate:"notblank"`
+	TripCommandsDLQTopic string        `env:"TRIP_COMMANDS_DLQ_TOPIC" env-default:"trip.commands.v1.dlq" validate:"notblank"`
+	ConsumerGroup        string        `env:"CONSUMER_GROUP" env-default:"trip-service" validate:"notblank"`
+	ConsumerWorkers      int           `env:"CONSUMER_WORKERS" env-default:"3" validate:"gt=0"`
+	ConsumerBatchSize    int           `env:"CONSUMER_BATCH_SIZE" env-default:"100" validate:"gt=0"`
+	CommandTimeout       time.Duration `env:"COMMAND_TIMEOUT" env-default:"5s" validate:"gt=0"`
 }
 
 func Load() (Config, error) {

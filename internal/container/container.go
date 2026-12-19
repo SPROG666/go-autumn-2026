@@ -10,9 +10,23 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"github.com/SPROG666/go-autumn-2026/internal/config"
+	"github.com/SPROG666/go-autumn-2026/internal/consumer/tripcommands"
+	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/gateway/push"
+	tripv1 "github.com/SPROG666/go-autumn-2026/internal/generated/trip/v1"
+	grpctransport "github.com/SPROG666/go-autumn-2026/internal/grpc"
+	grpcmiddleware "github.com/SPROG666/go-autumn-2026/internal/grpc/middleware"
+	grpcadd "github.com/SPROG666/go-autumn-2026/internal/grpc/trip/addposition"
+	grpccreate "github.com/SPROG666/go-autumn-2026/internal/grpc/trip/create"
+	grpcfinish "github.com/SPROG666/go-autumn-2026/internal/grpc/trip/finish"
+	grpcget "github.com/SPROG666/go-autumn-2026/internal/grpc/trip/get"
+	grpclist "github.com/SPROG666/go-autumn-2026/internal/grpc/trip/listpositions"
 	httptransport "github.com/SPROG666/go-autumn-2026/internal/http"
 	"github.com/SPROG666/go-autumn-2026/internal/http/middleware"
 	positionlist "github.com/SPROG666/go-autumn-2026/internal/http/position/list"
@@ -21,10 +35,13 @@ import (
 	createhandler "github.com/SPROG666/go-autumn-2026/internal/http/trip/create"
 	finishhandler "github.com/SPROG666/go-autumn-2026/internal/http/trip/finish"
 	gethandler "github.com/SPROG666/go-autumn-2026/internal/http/trip/get"
+	"github.com/SPROG666/go-autumn-2026/internal/infra/kafka"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/postgres"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/postgres/transaction"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/runtime"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/telemetry"
+	"github.com/SPROG666/go-autumn-2026/internal/producer/tripevents"
+	commandrepo "github.com/SPROG666/go-autumn-2026/internal/repository/command"
 	positionrepo "github.com/SPROG666/go-autumn-2026/internal/repository/position"
 	"github.com/SPROG666/go-autumn-2026/internal/repository/trip"
 	listpositions "github.com/SPROG666/go-autumn-2026/internal/usecase/position/list"
@@ -41,8 +58,15 @@ type App struct {
 	pool      *pgxpool.Pool
 	telemetry *telemetry.Providers
 	positions *positions.Pool
-	push      *push.Gateway
-	cfg       config.Config
+	push      interface {
+		RequestPosition(context.Context, position.StaleTrip) error
+		Close()
+	}
+	GRPC     *grpc.Server
+	health   *health.Server
+	consumer *tripcommands.Consumer
+	broker   *kafka.Client
+	cfg      config.Config
 }
 
 func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
@@ -91,12 +115,29 @@ func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
 	}
 	createTrip := create.New(repo, history, tx, keys, runtime.Clock{}, runtime.IDs{}, observer)
 	getTrip := get.New(repo)
-	finishTrip := finish.New(repo, history, tx, runtime.Clock{}, observer)
+	app.broker, err = kafka.New(kafka.Config{DialAddress: cfg.BrokerDialAddress, Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: cfg.ConsumerGroup, Timeout: cfg.BrokerTimeout, BatchSize: cfg.ConsumerBatchSize}, meter)
+	if err != nil {
+		return nil, err
+	}
+	events, err := tripevents.New(app.broker, cfg.TripEventsTopic, cfg.BrokerTimeout, logger, meter)
+	if err != nil {
+		return nil, err
+	}
+	finishTrip := finish.WithPublisher(finish.New(repo, history, tx, runtime.Clock{}, observer), events)
+	commands := create.NewCommand(createTrip, commandrepo.New(cfg.DatabaseQueryTimeout))
+	app.consumer, err = tripcommands.New(tripcommands.Config{DLQTopic: cfg.TripCommandsDLQTopic, Workers: cfg.ConsumerWorkers, Timeout: cfg.CommandTimeout}, app.broker, commands, logger, meter)
+	if err != nil {
+		return nil, err
+	}
 	positionObserver, err := telemetry.NewPositionObserver(meter)
 	if err != nil {
 		return nil, err
 	}
-	app.push, err = push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, providers.Traces)
+	if cfg.PushTransport == "http" {
+		app.push, err = push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, providers.Traces)
+	} else {
+		app.push, err = push.NewGRPC(cfg.PushGRPCAddr, cfg.PushRequestTimeout, providers.Traces, meter)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +163,17 @@ func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
 		ReadTimeout: cfg.HTTPReadTimeout, ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
 		WriteTimeout: cfg.HTTPWriteTimeout, IdleTimeout: cfg.HTTPIdleTimeout,
 	}
+	options, err := grpcmiddleware.Options(logger, providers.Traces, meter)
+	if err != nil {
+		return nil, err
+	}
+	app.GRPC = grpc.NewServer(options...)
+	tripv1.RegisterTripServiceServer(app.GRPC, grpctransport.New(grpccreate.New(createTrip), grpcget.New(getTrip), grpcfinish.New(finishTrip), grpcadd.New(savePosition, app.positions), grpclist.New(listPositions)))
+	app.health = health.NewServer()
+	app.health.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
+	app.health.SetServingStatus(tripv1.TripService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
+	healthv1.RegisterHealthServer(app.GRPC, app.health)
+	reflection.Register(app.GRPC)
 	return app, nil
 }
 

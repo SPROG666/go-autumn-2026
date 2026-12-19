@@ -1,4 +1,4 @@
-# TripGo — лабораторные работы 1–3
+# TripGo — лабораторные работы 1–4
 
  - Сервис создаёт, хранит и завершает поездки
  - Данные находятся в PostgreSQL
@@ -6,6 +6,7 @@
     1. ЛР1 с обоими бонусами
     2. ЛР2
     3. ЛР3
+    4. ЛР4
  - Сервис принимает координаты и запрашивает пропавшие через Push Service
 
 ## Запускаем сервис
@@ -170,7 +171,7 @@ make migrate && make docker-run
 Размер образа после сборки:
 
 ```bash
-docker image inspect trip-service:lab03 --format '{{.Size}} bytes'
+docker image inspect trip-service:lab04 --format '{{.Size}} bytes'
 ```
 
 [run-container.py](deploy/run-container.py) подключает контейнер к PostgreSQL
@@ -371,3 +372,119 @@ flowchart LR
 переполнение, ошибки и остановку с `-race` и `goleak`. Штатные `tripgoctl` и Docker-запуск проверены.
 [Скриншот метрик пула](assets/lab03-pool-results.png): 200 поездок, 4 воркера, очередь 10,
 штатный Push Service с задержкой 1 с, таймаут 2 с; сканирование и порог устаревания — 2 с.
+
+
+## gRPC и события — ЛР4
+
+Требуется также `protoc`; Go-плагины закреплены в `go.mod` и запускаются скриптами
+`deploy/protoc-gen-go*`. В `environment.toml` выбрана ЛР4:
+
+```sh
+tripgoctl environment start
+tripgoctl connect
+make generate
+make migrate
+make run
+```
+
+HTTP остаётся на `HTTP_ADDR`, gRPC — на `GRPC_ADDR`. Оба транспорта используют
+общие usecase. Конвертация protobuf и маппинг ошибок находятся в `internal/grpc`.
+Включены health check, reflection, recover, JSON-логи, трейсы и метрики RPC.
+
+| gRPC-метод `tripgo.trip.v1.TripService` | Действие |
+|---|---|
+| `CreateTrip` | Создать поездку |
+| `GetTrip` | Получить поездку |
+| `FinishTrip` | Завершить поездку и попытаться опубликовать событие |
+| `AddPosition` | Сохранить координату и отменить устаревшее задание |
+| `ListPositions` | Получить маршрут; необязательные `from`, `to`, `limit` |
+
+| Ошибка | gRPC-код |
+|---|---|
+| Невалидный запрос | `INVALID_ARGUMENT` |
+| Поездка не найдена | `NOT_FOUND` |
+| Поездка уже завершена | `FAILED_PRECONDITION` |
+| Водитель занят / конфликт идемпотентности | `ALREADY_EXISTS` |
+| Прочее | `INTERNAL`, без внутренних подробностей |
+
+Если установлен `grpcurl`, можно проверить reflection и получение поездки:
+
+```sh
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"trip_id":"<UUID>"}' localhost:9091 tripgo.trip.v1.TripService/GetTrip
+```
+
+Push-гейтвей по умолчанию использует gRPC: соединение создаётся один раз,
+таймаут каждого вызова — `PUSH_REQUEST_TIMEOUT`. HTTP-реализация сохранена для
+совместимости (`PUSH_TRANSPORT=http`); интерфейс и пул ЛР3 не изменены.
+Код ошибки gRPC виден в структурированном поле `error.grpc.code` лога воркера и
+в метрике `rpc.client.duration` по `rpc.grpc.status_code`.
+
+| Переменная | Значение по умолчанию |
+|---|---|
+| `GRPC_ADDR` | `:9091` |
+| `PUSH_TRANSPORT` | `grpc` (`http` — старый гейтвей) |
+| `PUSH_GRPC_ADDR`, `BROKER_BROKERS` | Адреса из `.env`, созданного `tripgoctl` |
+| `BROKER_TIMEOUT` | `3s` (минимум `1s`), исходящие операции Kafka |
+| `TRIP_EVENTS_TOPIC` | `trip.events.v1` |
+| `TRIP_COMMANDS_TOPIC` | `trip.commands.v1` |
+| `TRIP_COMMANDS_DLQ_TOPIC` | `trip.commands.v1.dlq` |
+| `CONSUMER_GROUP` | `trip-service` |
+| `CONSUMER_WORKERS` | `3`, максимум одновременно обрабатываемых партиций |
+| `CONSUMER_BATCH_SIZE` | `100`, максимум сообщений за poll |
+| `COMMAND_TIMEOUT` | `5s`, обработка команды; DLQ и commit имеют отдельные таймауты |
+
+Kafka-сообщения — JSON по [контракту](contracts/events/README.md).
+
+| Топик | Ключ | Заголовки |
+|---|---|---|
+| `trip.events.v1` | `trip_id` | `event_type=trip.completed`, `event_id`, `content-type=application/json` |
+| `trip.commands.v1` | `driver_id` | `content-type=application/json` |
+| `trip.commands.v1.dlq` | Исходный ключ | Исходные заголовки и `dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.occurred_at` |
+
+```text
+Команда → проверка JSON и обязательных полей → транзакция создания поездки + inbox
+        → commit оффсета
+Ошибка проверки или обработки → DLQ → commit оффсета
+Повтор command_id → без новой поездки → commit оффсета
+```
+
+Таблицу `processed_commands` создаёт миграция `00006`. Транзакционная advisory-блокировка
+сериализует одновременные доставки одного `command_id`; уникальный ключ inbox
+сохраняется атомарно с поездкой и историей. Команды одного водителя идут в одну
+партицию, внутри неё выполняются последовательно; разные партиции — параллельно,
+в пределах `CONSUMER_WORKERS`. Занятая партиция приостановлена до конца своей
+порции; чтение остальных продолжается. В памяти — не более одной порции на
+партицию. При ребалансировке consumer завершает текущие сообщения и возвращает
+необработанные оффсеты перед передачей партиций. Автокоммит отключён.
+При сбое DLQ или commit оффсет не
+подтверждается, остаток этой партиции не обрабатывается, чтение возвращается к
+неподтверждённому сообщению. Повторов бизнес-обработки перед DLQ нет.
+
+Событие публикуется **после commit завершения поездки**. Если процесс упадёт между
+commit и publish или Kafka не примет событие, поездка останется завершённой,
+клиент получит успешный ответ при ошибке публикации, а событие может потеряться.
+Ошибка publish записывается уровнем `Error` и в `tripgo.events.published{result="error"}`.
+Outbox и ретраи в этой работе не реализованы.
+
+При остановке HTTP и gRPC перестают принимать запросы и завершают текущие;
+gRPC использует `GracefulStop` (принудительный `Stop` — только по истечении
+общего бюджета). Затем consumer завершает текущее сообщение каждой работающей
+партиции, сканер и воркеры дорабатывают очередь, закрываются клиенты, телеметрия и БД.
+
+`make test` проверяет все пять gRPC-методов и ошибки, конвертацию времён,
+формат события, дубль команды, DLQ, порядок и параллелизм партиций, транзакционный
+откат inbox, а также связку HTTP/gRPC + настоящие PostgreSQL/Redpanda.
+Все тесты — с `-race -count=2`; проверяется отсутствие утечек горутин.
+Бонусы не выполнялись.
+
+Для Docker: `make docker-build`, затем `make docker-run`. Образ — `trip-service:lab04`.
+Локальный helper публикует HTTP- и gRPC-порты и настраивает `BROKER_DIAL_ADDRESS`,
+чтобы адрес единственного брокера из Kafka metadata был доступен внутри Docker-сети.
+При обычном запуске эта дополнительная переменная не нужна.
+
+[Скриншот DLQ из Redpanda Console](assets/lab04-dlq.jpg): битое сообщение и все обязательные `dlq.*` заголовки. Приложить к описанию PR.
+
+Проверены Docker-запуск, gRPC health/reflection и настоящий Push Service. После перезапуска Redpanda HTTP остался доступен, consumer обработал новую команду, lag группы вернулся к нулю.
+
+Интеграционные тесты изолируют схемы БД и consumer-группы; их тестовые сообщения остаются в Kafka-топиках окружения.
