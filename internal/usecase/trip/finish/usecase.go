@@ -15,6 +15,12 @@ type Usecase struct {
 	tx       txManager
 	clock    clock
 	observer observer
+	events   eventStore
+}
+
+func (u *Usecase) WithOutbox(store eventStore) *Usecase {
+	u.events = store
+	return u
 }
 
 func New(trips tripRepository, history historyRepository, tx txManager, clock clock, observer observer) *Usecase {
@@ -38,6 +44,11 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (trip.Trip, error) 
 		}
 		if err := u.history.Add(ctx, id, &from, value.Status, *value.FinishedAt); err != nil {
 			return fmt.Errorf("save completed status: %w", err)
+		}
+		if u.events != nil {
+			if err := u.events.Save(ctx, value); err != nil {
+				return fmt.Errorf("save completion event: %w", err)
+			}
 		}
 		return nil
 	})

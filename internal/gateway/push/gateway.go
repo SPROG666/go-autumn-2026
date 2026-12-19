@@ -18,7 +18,11 @@ import (
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 )
 
-type HTTPError struct{ StatusCode int }
+type HTTPError struct {
+	StatusCode    int
+	RetryAfter    time.Duration
+	HasRetryAfter bool
+}
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("push HTTP status %d", e.StatusCode) }
 
@@ -54,7 +58,7 @@ func New(baseURL string, timeout time.Duration, provider trace.TracerProvider) (
 }
 
 func (g *Gateway) RequestPosition(ctx context.Context, value position.StaleTrip) error {
-	id, err := uuid.NewRandom()
+	id, err := requestID(ctx)
 	if err != nil {
 		return fmt.Errorf("generate push request ID: %w", err)
 	}
@@ -78,7 +82,8 @@ func (g *Gateway) RequestPosition(ctx context.Context, value position.StaleTrip)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusAccepted {
-		return &HTTPError{StatusCode: response.StatusCode}
+		delay, hasDelay := parseRetryAfter(response.Header.Get("Retry-After"), time.Now())
+		return &HTTPError{StatusCode: response.StatusCode, RetryAfter: delay, HasRetryAfter: hasDelay}
 	}
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10)); err != nil {
 		return &TransportError{Err: err}
