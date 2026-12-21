@@ -27,26 +27,17 @@ import (
 )
 
 type testPublisher struct {
-	available atomic.Bool
-	sent      atomic.Int64
-	broker    *kafka.Client
-	started   chan struct{}
-	release   chan struct{}
-	startOnce sync.Once
-	calls     atomic.Int64
+	broker *kafka.Client
+	before func(context.Context) error
+	calls  atomic.Int64
+	sent   atomic.Int64
 }
 
 func (p *testPublisher) Publish(ctx context.Context, record message.Record) error {
-	if !p.available.Load() {
-		return errors.New("broker unavailable")
-	}
 	p.calls.Add(1)
-	if p.started != nil {
-		p.startOnce.Do(func() { close(p.started) })
-		select {
-		case <-p.release:
-		case <-ctx.Done():
-			return ctx.Err()
+	if p.before != nil {
+		if err := p.before(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.broker.Publish(ctx, record); err != nil {
@@ -56,84 +47,22 @@ func (p *testPublisher) Publish(ctx context.Context, record message.Record) erro
 	return nil
 }
 
-func TestTwoOutboxWorkersDoNotPublishLockedEventTwice(t *testing.T) {
-	f := database(t)
-	ctx := context.Background()
-	store := outbox.New(f.pool)
+func newOutboxWorkers(t *testing.T, f *databaseFixture) (*testPublisher, *outboxworker.Worker, *outboxworker.Worker) {
+	t.Helper()
+	store := outbox.New(f.pool, 5*time.Second)
 	value := newTrip()
 	if err := value.Finish(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.tx.Do(ctx, func(ctx context.Context) error { return store.Save(ctx, value) }); err != nil {
+	if err := f.tx.Do(t.Context(), func(ctx context.Context) error { return store.Save(ctx, value) }); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := kafka.New(kafka.Config{Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: "outbox-concurrency-test", Timeout: 3 * time.Second, BatchSize: 1}, noop.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := client.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	broker := &testPublisher{broker: client, started: make(chan struct{}), release: make(chan struct{})}
-	broker.available.Store(true)
-	release := sync.OnceFunc(func() { close(broker.release) })
-	t.Cleanup(release)
-	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: time.Millisecond, Max: time.Millisecond, Multiplier: 2}, Attempts: 1}
-	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	for range 2 {
-		worker, err := outboxworker.New(store, f.tx, broker, cfg.TripEventsTopic, 10*time.Millisecond, 3*time.Second, 5, retry, logger, noop.NewMeterProvider().Meter("test"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		worker.Start(ctx)
-		t.Cleanup(func() {
-			release()
-			if err := worker.Stop(context.Background()); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	select {
-	case <-broker.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("publisher did not start")
-	}
-	time.Sleep(200 * time.Millisecond)
-	if calls := broker.calls.Load(); calls != 1 {
-		t.Fatalf("concurrent publish calls: %d", calls)
-	}
-	release()
-	deadline := time.Now().Add(5 * time.Second)
-	for broker.sent.Load() != 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("event not sent")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestOutboxRetriesAfterBrokerRecovery(t *testing.T) {
-	f := database(t)
-	ctx := context.Background()
-	store := outbox.New(f.pool)
-	value := newTrip()
-	if err := value.Finish(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.tx.Do(ctx, func(ctx context.Context) error { return store.Save(ctx, value) }); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := kafka.New(kafka.Config{Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: "outbox-test", Timeout: 3 * time.Second, BatchSize: 1}, noop.NewMeterProvider().Meter("test"))
+	meter := noop.NewMeterProvider().Meter("test")
+	client, err := kafka.New(kafka.Config{Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: "outbox-test", Timeout: 3 * time.Second, BatchSize: 1}, meter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,52 +72,125 @@ func TestOutboxRetriesAfterBrokerRecovery(t *testing.T) {
 		}
 	})
 	broker := &testPublisher{broker: client}
-	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: time.Millisecond, Max: time.Millisecond, Multiplier: 2}, Attempts: 1}
+	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: time.Hour, Max: time.Hour, Multiplier: 2}, Attempts: 1}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	worker, err := outboxworker.New(store, f.tx, broker, cfg.TripEventsTopic, 10*time.Millisecond, 3*time.Second, 5, retry, logger, noop.NewMeterProvider().Meter("test"))
-	if err != nil {
+	newWorker := func() *outboxworker.Worker {
+		worker, err := outboxworker.New(store, f.tx, broker, cfg.TripEventsTopic, cfg.OutboxPollInterval, 3*time.Second, 5, retry, logger, meter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return worker
+	}
+	return broker, newWorker(), newWorker()
+}
+
+func TestTwoOutboxWorkersDoNotPublishLockedEventTwice(t *testing.T) {
+	f := database(t)
+	broker, first, second := newOutboxWorkers(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	broker.before = func(ctx context.Context) error {
+		if broker.calls.Load() != 1 {
+			return errors.New("second worker tried to publish the locked event")
+		}
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	var wg sync.WaitGroup
+	var firstErr error
+	wg.Go(func() { firstErr = first.ProcessBatch(ctx) })
+	defer wg.Wait()
+	defer unblock()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// The first transaction holds the row lock until the second poll has finished.
+	if err := second.ProcessBatch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	worker.Start(ctx)
-	t.Cleanup(func() {
-		if err := worker.Stop(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var attempts int
-		var published bool
-		if err := f.pool.QueryRow(ctx, `SELECT attempts, published_at IS NOT NULL FROM outbox_events WHERE aggregate_id=$1`, value.ID).Scan(&attempts, &published); err != nil {
-			t.Fatal(err)
-		}
-		if attempts > 0 {
-			if published {
-				t.Fatal("failed event marked published")
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("failure not recorded")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if calls := broker.calls.Load(); calls != 1 {
+		t.Fatalf("concurrent publish calls: %d", calls)
 	}
-	broker.available.Store(true)
-	for {
-		var published bool
-		if err := f.pool.QueryRow(ctx, `SELECT published_at IS NOT NULL FROM outbox_events WHERE aggregate_id=$1`, value.ID).Scan(&published); err != nil {
-			t.Fatal(err)
-		}
-		if published {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("event not published after recovery")
-		}
-		time.Sleep(10 * time.Millisecond)
+	unblock()
+	wg.Wait()
+	if firstErr != nil {
+		t.Fatal(firstErr)
 	}
-	if broker.sent.Load() != 1 {
-		t.Fatal(broker.sent.Load())
+	if err := second.ProcessBatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if broker.calls.Load() != 1 || broker.sent.Load() != 1 {
+		t.Fatalf("calls=%d sent=%d", broker.calls.Load(), broker.sent.Load())
+	}
+}
+
+func TestOutboxRetriesAfterBrokerRecovery(t *testing.T) {
+	f := database(t)
+	broker, worker, _ := newOutboxWorkers(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var failedAt time.Time
+	broker.before = func(ctx context.Context) error {
+		// Sample the database clock after the batch transaction has started.
+		if err := f.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&failedAt); err != nil {
+			return err
+		}
+		return errors.New("broker unavailable")
+	}
+	if err := worker.ProcessBatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	var published bool
+	var lastError string
+	var next time.Time
+	if err := f.pool.QueryRow(ctx, `SELECT attempts, published_at IS NOT NULL, last_error, next_attempt_at FROM outbox_events`).Scan(&attempts, &published, &lastError, &next); err != nil {
+		t.Fatal(err)
+	}
+	if published || attempts != 1 || lastError != "broker unavailable" || next.Before(failedAt.Add(time.Hour)) {
+		t.Fatalf("published=%v attempts=%d last_error=%q retry delay=%s", published, attempts, lastError, next.Sub(failedAt))
+	}
+	broker.before = nil
+	if err := worker.ProcessBatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if broker.calls.Load() != 1 {
+		t.Fatal("retried before next_attempt_at")
+	}
+	// Make the pending event due in this test's private schema without sleeping.
+	if _, err := f.pool.Exec(ctx, `UPDATE outbox_events SET next_attempt_at=clock_timestamp() WHERE published_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.ProcessBatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT published_at IS NOT NULL AND last_error IS NULL FROM outbox_events`).Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if !published || broker.calls.Load() != 2 || broker.sent.Load() != 1 {
+		t.Fatalf("published=%v calls=%d sent=%d", published, broker.calls.Load(), broker.sent.Load())
+	}
+}
+
+func TestOutboxStatsRespectsQueryTimeout(t *testing.T) {
+	f := database(t)
+	// An already exhausted query budget must fail even with a live parent.
+	store := outbox.New(f.pool, 0)
+	if _, _, err := store.Stats(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stats with exhausted budget: %v", err)
+	}
+	store = outbox.New(f.pool, 5*time.Second)
+	if count, age, err := store.Stats(t.Context()); err != nil || count != 0 || age != 0 {
+		t.Fatalf("empty outbox: count=%d age=%f err=%v", count, age, err)
 	}
 }
 
@@ -199,7 +201,7 @@ func TestFinishAndOutboxAreAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usecase := finish.New(f.repo, f.history, f.tx, runtime.Clock{}, observer).WithOutbox(outbox.New(f.pool))
+	usecase := finish.New(f.repo, f.history, f.tx, runtime.Clock{}, observer).WithOutbox(outbox.New(f.pool, 5*time.Second))
 	first := newTrip()
 	if _, err := f.repo.Create(ctx, first); err != nil {
 		t.Fatal(err)
@@ -234,7 +236,7 @@ func TestOutboxSkipsLockedAndPreservesAggregateOrder(t *testing.T) {
 	if err := value.Finish(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	store := outbox.New(f.pool)
+	store := outbox.New(f.pool, 5*time.Second)
 	if err := f.tx.Do(ctx, func(ctx context.Context) error { return store.Save(ctx, value) }); err != nil {
 		t.Fatal(err)
 	}

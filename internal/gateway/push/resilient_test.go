@@ -7,37 +7,35 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 
 	"github.com/SPROG666/go-autumn-2026/internal/domain/position"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/resilience"
 )
 
-type retrySender struct{ ids []string }
-
-func (s *retrySender) RequestPosition(ctx context.Context, _ position.StaleTrip) error {
-	id, err := requestID(ctx)
-	if err != nil {
-		return err
-	}
-	s.ids = append(s.ids, id.String())
-	if len(s.ids) == 1 {
-		return &HTTPError{StatusCode: 503}
-	}
-	return nil
-}
-
-func (*retrySender) Close() {}
-
 func TestRetriesReuseRequestID(t *testing.T) {
-	sender := &retrySender{}
+	sender := NewMockSender(gomock.NewController(t))
+	var ids []string
+	sender.EXPECT().RequestPosition(gomock.Any(), position.StaleTrip{}).Times(2).DoAndReturn(
+		func(ctx context.Context, _ position.StaleTrip) error {
+			id, err := requestID(ctx)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id.String())
+			if len(ids) == 1 {
+				return &HTTPError{StatusCode: 503}
+			}
+			return nil
+		})
 	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: time.Second, Max: time.Second, Multiplier: 2}, Attempts: 2, Wait: func(context.Context, time.Duration) error { return nil }}
 	gateway := WithResilience(sender, retry, resilience.NewLimiter(10, 2, nil, nil))
 	if err := gateway.RequestPosition(context.Background(), position.StaleTrip{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(sender.ids) != 2 || sender.ids[0] != sender.ids[1] {
-		t.Fatal(sender.ids)
+	if len(ids) != 2 || ids[0] != ids[1] {
+		t.Fatal(ids)
 	}
 }
 

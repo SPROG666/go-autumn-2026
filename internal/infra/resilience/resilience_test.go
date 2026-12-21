@@ -87,6 +87,8 @@ func TestLimiterVirtualTimeAndBurst(t *testing.T) {
 func TestLimiterConcurrentBurst(t *testing.T) {
 	const count = 100
 	l := NewLimiter(10, count, nil, nil)
+	l.now = func() time.Time { return time.Unix(0, 0) }
+	l.wait = func(context.Context, time.Duration) error { return errors.New("unexpected wait within burst") }
 	var wg sync.WaitGroup
 	for range count {
 		wg.Go(func() {
@@ -99,7 +101,7 @@ func TestLimiterConcurrentBurst(t *testing.T) {
 	l.mu.Lock()
 	remaining := l.tokens
 	l.mu.Unlock()
-	if remaining >= 1 {
+	if remaining != 0 {
 		t.Fatalf("unexpected remaining tokens: %f", remaining)
 	}
 }

@@ -1,3 +1,4 @@
+//go:generate go tool mockgen -source resilient.go -destination resilient_mocks_test.go -package push -mock_names sender=MockSender
 package push
 
 import (

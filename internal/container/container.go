@@ -133,7 +133,7 @@ func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
 	}
 	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: cfg.PushBackoffInitial, Max: cfg.PushBackoffMax, Multiplier: cfg.PushBackoffMultiplier, Jitter: cfg.PushBackoffJitter}, Attempts: cfg.PushRetryMaxAttempts, Counter: retryCounter, Logger: logger}
 	app.broker.SetRetry(retry)
-	outbox := outboxrepo.New(app.pool)
+	outbox := outboxrepo.New(app.pool, cfg.DatabaseQueryTimeout)
 	finishTrip := finish.New(repo, history, tx, runtime.Clock{}, observer).WithOutbox(outbox)
 	outboxTx := transaction.NewTransactionManager(app.pool, cfg.BrokerTimeout*time.Duration(cfg.OutboxBatchSize+1)+cfg.DatabaseQueryTimeout)
 	app.outbox, err = outboxworker.New(outbox, outboxTx, app.broker, cfg.TripEventsTopic, cfg.OutboxPollInterval, cfg.BrokerTimeout, cfg.OutboxBatchSize, retry, logger, meter)

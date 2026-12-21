@@ -4,7 +4,7 @@ export
 
 GOLANGCI_LINT ?= $(shell go env GOPATH)/bin/golangci-lint
 
-.PHONY: generate run build test test-unit test-integration lint vet migrate migrate-down migrate-status check-database-url docker-build docker-run
+.PHONY: generate run build test test-unit test-integration test-push-fault lint vet migrate migrate-down migrate-status check-database-url docker-build docker-run
 
 docker-build:
 	docker build -t trip-service:lab04 .
@@ -26,6 +26,9 @@ test-unit:
 
 test-integration:
 	go test -race -tags=integration -count=2 ./internal/repository/...
+
+test-push-fault:
+	LAB05_FAULT_TEST=1 go test -race -tags=integration -count=1 -v -run '^TestLab05PushFaultExperiment$$' ./internal/gateway/push
 
 lint:
 	$(GOLANGCI_LINT) run ./...

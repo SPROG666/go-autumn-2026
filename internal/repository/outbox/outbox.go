@@ -23,9 +23,14 @@ type Event struct {
 	Attempts int
 }
 
-type Repository struct{ pool *pgxpool.Pool }
+type Repository struct {
+	pool    *pgxpool.Pool
+	timeout time.Duration
+}
 
-func New(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
+func New(pool *pgxpool.Pool, timeout time.Duration) *Repository {
+	return &Repository{pool: pool, timeout: timeout}
+}
 
 func (r *Repository) Save(ctx context.Context, value trip.Trip) error {
 	tx, ok := transaction.Current(ctx)
@@ -79,7 +84,7 @@ func (r *Repository) Published(ctx context.Context, id uuid.UUID) error {
 	if !ok {
 		return errors.New("outbox update requires a transaction")
 	}
-	_, err := tx.Exec(ctx, `UPDATE outbox_events SET published_at=now(), last_error=NULL WHERE id=$1`, id)
+	_, err := tx.Exec(ctx, `UPDATE outbox_events SET published_at=clock_timestamp(), last_error=NULL WHERE id=$1`, id)
 	return err
 }
 
@@ -88,11 +93,14 @@ func (r *Repository) Failed(ctx context.Context, id uuid.UUID, cause error, dela
 	if !ok {
 		return errors.New("outbox update requires a transaction")
 	}
-	_, err := tx.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1, last_error=$2, next_attempt_at=now()+$3::interval WHERE id=$1`, id, cause.Error(), fmt.Sprintf("%f seconds", delay.Seconds()))
+	// The transaction started before the broker call. Count backoff from failure.
+	_, err := tx.Exec(ctx, `UPDATE outbox_events SET attempts=attempts+1, last_error=$2, next_attempt_at=clock_timestamp()+$3::interval WHERE id=$1`, id, cause.Error(), fmt.Sprintf("%f seconds", delay.Seconds()))
 	return err
 }
 
 func (r *Repository) Stats(ctx context.Context) (int64, float64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
 	var count int64
 	var age float64
 	err := r.pool.QueryRow(ctx, `SELECT count(*), COALESCE(EXTRACT(EPOCH FROM (now()-min(created_at))), 0) FROM outbox_events WHERE published_at IS NULL`).Scan(&count, &age)

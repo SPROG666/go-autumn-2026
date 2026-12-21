@@ -73,7 +73,7 @@ func (w *Worker) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := w.process(ctx); err != nil && ctx.Err() == nil {
+				if err := w.ProcessBatch(ctx); err != nil && ctx.Err() == nil {
 					w.logger.WarnContext(ctx, "outbox publisher failed", "error", err)
 				}
 			}
@@ -94,7 +94,8 @@ func (w *Worker) Stop(ctx context.Context) error {
 	}
 }
 
-func (w *Worker) process(ctx context.Context) error {
+// ProcessBatch runs one poll cycle and returns after the transaction completes.
+func (w *Worker) ProcessBatch(ctx context.Context) error {
 	count, age, err := w.store.Stats(ctx)
 	if err != nil {
 		return err
