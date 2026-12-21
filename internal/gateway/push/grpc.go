@@ -8,7 +8,6 @@ import (
 	"net"
 	"time"
 
-	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -59,7 +58,7 @@ func NewGRPC(address string, timeout time.Duration, provider trace.TracerProvide
 func (g *GRPCGateway) RequestPosition(ctx context.Context, value position.StaleTrip) error {
 	ctx, cancel := context.WithTimeout(ctx, g.timeout)
 	defer cancel()
-	id, err := uuid.NewRandom()
+	id, err := requestID(ctx)
 	if err != nil {
 		return fmt.Errorf("generate push ID: %w", err)
 	}

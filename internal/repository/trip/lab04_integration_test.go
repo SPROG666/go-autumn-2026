@@ -293,5 +293,9 @@ func TestBrokerUnavailableKeepsHTTPWorking(t *testing.T) {
 	if err != nil || saved.FinishedAt == nil {
 		t.Fatal(saved, err)
 	}
+	var pending bool
+	if err := f.pool.QueryRow(ctx, `SELECT published_at IS NULL FROM outbox_events WHERE aggregate_id=$1`, id).Scan(&pending); err != nil || !pending {
+		t.Fatalf("outbox event was not retained while broker was unavailable: pending=%v error=%v", pending, err)
+	}
 	appHTTP(t, ctx, http.MethodGet, base+"/ready", nil)
 }

@@ -55,6 +55,16 @@ type Config struct {
 	ConsumerWorkers      int           `env:"CONSUMER_WORKERS" env-default:"3" validate:"gt=0"`
 	ConsumerBatchSize    int           `env:"CONSUMER_BATCH_SIZE" env-default:"100" validate:"gt=0"`
 	CommandTimeout       time.Duration `env:"COMMAND_TIMEOUT" env-default:"5s" validate:"gt=0"`
+
+	PushRetryMaxAttempts  int           `env:"PUSH_RETRY_MAX_ATTEMPTS" env-default:"3" validate:"gt=0"`
+	PushBackoffInitial    time.Duration `env:"PUSH_BACKOFF_INITIAL" env-default:"100ms" validate:"gt=0"`
+	PushBackoffMax        time.Duration `env:"PUSH_BACKOFF_MAX" env-default:"2s" validate:"gtefield=PushBackoffInitial"`
+	PushBackoffMultiplier float64       `env:"PUSH_BACKOFF_MULTIPLIER" env-default:"2" validate:"gte=1"`
+	PushBackoffJitter     float64       `env:"PUSH_BACKOFF_JITTER" env-default:"0.2" validate:"gte=0,lte=1"`
+	PushRateLimitRPS      float64       `env:"PUSH_RATE_LIMIT_RPS" env-default:"10" validate:"gt=0"`
+	PushRateLimitBurst    int           `env:"PUSH_RATE_LIMIT_BURST" env-default:"10" validate:"gt=0"`
+	OutboxPollInterval    time.Duration `env:"OUTBOX_POLL_INTERVAL" env-default:"1s" validate:"gt=0"`
+	OutboxBatchSize       int           `env:"OUTBOX_BATCH_SIZE" env-default:"20" validate:"gt=0"`
 }
 
 func Load() (Config, error) {

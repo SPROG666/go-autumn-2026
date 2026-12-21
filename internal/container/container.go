@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
@@ -38,10 +39,11 @@ import (
 	"github.com/SPROG666/go-autumn-2026/internal/infra/kafka"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/postgres"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/postgres/transaction"
+	"github.com/SPROG666/go-autumn-2026/internal/infra/resilience"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/runtime"
 	"github.com/SPROG666/go-autumn-2026/internal/infra/telemetry"
-	"github.com/SPROG666/go-autumn-2026/internal/producer/tripevents"
 	commandrepo "github.com/SPROG666/go-autumn-2026/internal/repository/command"
+	outboxrepo "github.com/SPROG666/go-autumn-2026/internal/repository/outbox"
 	positionrepo "github.com/SPROG666/go-autumn-2026/internal/repository/position"
 	"github.com/SPROG666/go-autumn-2026/internal/repository/trip"
 	listpositions "github.com/SPROG666/go-autumn-2026/internal/usecase/position/list"
@@ -49,6 +51,7 @@ import (
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/trip/create"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/trip/finish"
 	"github.com/SPROG666/go-autumn-2026/internal/usecase/trip/get"
+	outboxworker "github.com/SPROG666/go-autumn-2026/internal/worker/outbox"
 	"github.com/SPROG666/go-autumn-2026/internal/worker/positions"
 )
 
@@ -66,6 +69,7 @@ type App struct {
 	health   *health.Server
 	consumer *tripcommands.Consumer
 	broker   *kafka.Client
+	outbox   *outboxworker.Worker
 	cfg      config.Config
 }
 
@@ -119,11 +123,23 @@ func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
 	if err != nil {
 		return nil, err
 	}
-	events, err := tripevents.New(app.broker, cfg.TripEventsTopic, cfg.BrokerTimeout, logger, meter)
+	retryCounter, err := meter.Int64Counter("tripgo.retry.attempts")
 	if err != nil {
 		return nil, err
 	}
-	finishTrip := finish.WithPublisher(finish.New(repo, history, tx, runtime.Clock{}, observer), events)
+	limiterCounter, err := meter.Int64Counter("tripgo.ratelimit.decisions")
+	if err != nil {
+		return nil, err
+	}
+	retry := resilience.Retry{Backoff: resilience.Backoff{Initial: cfg.PushBackoffInitial, Max: cfg.PushBackoffMax, Multiplier: cfg.PushBackoffMultiplier, Jitter: cfg.PushBackoffJitter}, Attempts: cfg.PushRetryMaxAttempts, Counter: retryCounter, Logger: logger}
+	app.broker.SetRetry(retry)
+	outbox := outboxrepo.New(app.pool, cfg.DatabaseQueryTimeout)
+	finishTrip := finish.New(repo, history, tx, runtime.Clock{}, observer).WithOutbox(outbox)
+	outboxTx := transaction.NewTransactionManager(app.pool, cfg.BrokerTimeout*time.Duration(cfg.OutboxBatchSize+1)+cfg.DatabaseQueryTimeout)
+	app.outbox, err = outboxworker.New(outbox, outboxTx, app.broker, cfg.TripEventsTopic, cfg.OutboxPollInterval, cfg.BrokerTimeout, cfg.OutboxBatchSize, retry, logger, meter)
+	if err != nil {
+		return nil, err
+	}
 	commands := create.NewCommand(createTrip, commandrepo.New(cfg.DatabaseQueryTimeout))
 	app.consumer, err = tripcommands.New(tripcommands.Config{DLQTopic: cfg.TripCommandsDLQTopic, Workers: cfg.ConsumerWorkers, Timeout: cfg.CommandTimeout}, app.broker, commands, logger, meter)
 	if err != nil {
@@ -141,6 +157,7 @@ func New(ctx context.Context, cfg config.Config) (_ *App, err error) {
 	if err != nil {
 		return nil, err
 	}
+	app.push = push.WithResilience(app.push, retry, resilience.NewLimiter(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst, limiterCounter, logger))
 	app.positions = positions.New(positions.Config{
 		Workers: cfg.PositionWorkers, QueueSize: cfg.PositionQueueSize,
 		StaleAfter: cfg.PositionStaleAfter, RequestTimeout: cfg.PushRequestTimeout,

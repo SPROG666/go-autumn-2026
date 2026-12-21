@@ -8,10 +8,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/SPROG666/go-autumn-2026/internal/infra/resilience"
 	"github.com/SPROG666/go-autumn-2026/internal/message"
 )
 
@@ -31,6 +33,7 @@ type Client struct {
 	high      map[int32]int64
 	committed map[int32]int64
 	rebalance chan struct{}
+	retry     *resilience.Retry
 }
 
 func New(cfg Config, meter metric.Meter) (*Client, error) {
@@ -79,6 +82,18 @@ func New(cfg Config, meter metric.Meter) (*Client, error) {
 func (c *Client) Publish(ctx context.Context, record message.Record) error {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
+	if c.retry != nil {
+		return c.retry.Do(ctx, "kafka_publish", func(ctx context.Context) error { return c.publish(ctx, record) }, func(err error) (bool, time.Duration) {
+			var netErr net.Error
+			return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) || kerr.IsRetriable(err), -1
+		})
+	}
+	return c.publish(ctx, record)
+}
+
+func (c *Client) SetRetry(retry resilience.Retry) { c.retry = &retry }
+
+func (c *Client) publish(ctx context.Context, record message.Record) error {
 	started := time.Now()
 	defer func() {
 		c.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(attribute.String("messaging.destination.name", record.Topic)))

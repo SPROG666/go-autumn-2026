@@ -26,6 +26,7 @@ func (a *App) Run(ctx context.Context) error {
 		return errors.Join(fmt.Errorf("listen gRPC: %w", err), a.Close(cleanup))
 	}
 	a.consumer.Start(context.WithoutCancel(ctx))
+	a.outbox.Start(context.WithoutCancel(ctx))
 	a.positions.Start(context.WithoutCancel(ctx))
 	serveErrors := make(chan error, 2)
 	go func() { serveErrors <- a.Server.Serve(listener) }()
@@ -65,8 +66,12 @@ func (a *App) Run(ctx context.Context) error {
 
 func (a *App) Close(ctx context.Context) error {
 	var closeErr error
+	if a.outbox != nil {
+		closeErr = a.outbox.Stop(ctx)
+		a.outbox = nil
+	}
 	if a.consumer != nil {
-		closeErr = a.consumer.Stop(ctx)
+		closeErr = errors.Join(closeErr, a.consumer.Stop(ctx))
 		a.consumer = nil
 	}
 	if a.positions != nil {
